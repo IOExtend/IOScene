@@ -72,6 +72,45 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
+    [InlineData("l", SceneTopology.Lines, new[] { 0, 1, 1, 2, 2, 3 })]
+    [InlineData("p", SceneTopology.Points, new[] { 0, 1, 2, 3 })]
+    public void Load_ReadsContinuedPrimitiveRecords(string record, SceneTopology topology, int[] indices)
+    {
+        string obj = $$"""
+            v 0 0 0
+            v 1 0 0
+            v 1 1 0
+            v 0 1 0
+            o Continued
+            {{record}} -4 \
+                -3 -2 \
+                -1
+            g Following
+            p 1
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["Continued", "Following"], scene.Elements.Select(element => element.Name));
+        var geometry = scene.Geometries[0];
+        Assert.Equal(topology, geometry.Topology);
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX, new(1, 1, 0), Vector3d.UnitY], geometry.Vertices);
+        Assert.Equal(indices, geometry.Indices);
+        Assert.Equal(SceneTopology.Points, scene.Geometries[1].Topology);
+    }
+
+    [Fact]
+    public void Load_RejectsAnUnfinishedPrimitiveContinuation()
+    {
+        const string obj = "v 0 0 0\nv 1 0 0\nl 1 2 \\";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+
+        Assert.Throws<InvalidDataException>(() => ObjSceneReader.Load(stream));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Load_RoundTripsPlacedLinesAndPoints(bool indexed)

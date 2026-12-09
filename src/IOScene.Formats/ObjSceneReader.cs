@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 namespace IOScene.Formats;
 
@@ -83,7 +84,7 @@ public static class ObjSceneReader
             }
             else if (span.StartsWith("l ") || span.StartsWith("l\t"))
             {
-                var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 int previous = -1;
                 for (int i = 1; i < parts.Length; i++)
                 {
@@ -98,7 +99,7 @@ public static class ObjSceneReader
             }
             else if (span.StartsWith("p ") || span.StartsWith("p\t"))
             {
-                var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 1; i < parts.Length; i++)
                 {
                     int vertex = ParseVertex(parts[i], vertices.Count);
@@ -159,6 +160,25 @@ public static class ObjSceneReader
             doc.Instances.Add(new SceneInstance { ElementId = elementId, GeometryId = geometryId, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
             primitiveIndices.Clear();
         }
+    }
+
+    private static string ReadContinuedRecord(StreamReader reader, string line)
+    {
+        var part = line.AsSpan().TrimEnd();
+        if (!part.EndsWith("\\")) return line;
+
+        var record = new StringBuilder();
+        do
+        {
+            record.Append(part[..^1]).Append(' ');
+            string? next = reader.ReadLine();
+            if (next is null)
+                throw new InvalidDataException("An OBJ line or point record ends with an unfinished continuation.");
+            part = next.AsSpan().TrimEnd();
+        }
+        while (part.EndsWith("\\"));
+
+        return record.Append(part).ToString();
     }
 
     private static int ParseVertex(string token, int totalVerts)
