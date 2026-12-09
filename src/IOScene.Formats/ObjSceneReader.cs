@@ -1,11 +1,12 @@
 using System.Globalization;
+using System.Text;
 
 namespace IOScene.Formats;
 
 /// <summary>
 /// Imports Wavefront OBJ models (.obj) into a scene with one model: each object or group
-/// (<c>o</c>/<c>g</c>) becomes one element drawn by one geometry with the vertices its faces use, without changing
-/// the up axis. Material (<c>.mtl</c>) files are not read.
+/// (<c>o</c>/<c>g</c>) becomes one element drawn by one geometry per topology with only the vertices its primitives use,
+/// without changing the up axis. Material (<c>.mtl</c>) files are not read.
 /// </summary>
 public static class ObjSceneReader
 {
@@ -33,10 +34,12 @@ public static class ObjSceneReader
 
         var vertices = new List<Vector3d>();
         var meshIndices = new List<int>();
+        var lineIndices = new List<int>();
+        var pointIndices = new List<int>();
         var currentMeshName = "DefaultMesh";
         var doc = new SceneDocument { Title = documentTitle };
         doc.Models.Add(new SceneModel { Id = 1, Key = modelKey, Name = documentTitle, Path = path, SourceFormat = "obj" });
-        int meshCounter = 0;
+        int elementCounter = 0;
 
         string? line;
         while ((line = reader.ReadLine()) is not null)
@@ -63,12 +66,12 @@ public static class ObjSceneReader
                 if (parts.Length >= 4)
                 {
                     // Triangle or fan triangulation
-                    int v0 = ParseFaceVertex(parts[1], vertices.Count);
-                    int v1 = ParseFaceVertex(parts[2], vertices.Count);
+                    int v0 = ParseVertex(parts[1], vertices.Count);
+                    int v1 = ParseVertex(parts[2], vertices.Count);
 
                     for (int i = 3; i < parts.Length; i++)
                     {
-                        int v2 = ParseFaceVertex(parts[i], vertices.Count);
+                        int v2 = ParseVertex(parts[i], vertices.Count);
                         if (v0 >= 0 && v1 >= 0 && v2 >= 0)
                         {
                             meshIndices.Add(v0);
@@ -79,34 +82,68 @@ public static class ObjSceneReader
                     }
                 }
             }
+            else if (span.StartsWith("l ") || span.StartsWith("l\t"))
+            {
+                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                int previous = -1;
+                for (int i = 1; i < parts.Length; i++)
+                {
+                    int current = ParseVertex(parts[i], vertices.Count);
+                    if (previous >= 0 && current >= 0)
+                    {
+                        lineIndices.Add(previous);
+                        lineIndices.Add(current);
+                    }
+                    previous = current;
+                }
+            }
+            else if (span.StartsWith("p ") || span.StartsWith("p\t"))
+            {
+                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                for (int i = 1; i < parts.Length; i++)
+                {
+                    int vertex = ParseVertex(parts[i], vertices.Count);
+                    if (vertex >= 0) pointIndices.Add(vertex);
+                }
+            }
             else if (span.StartsWith("o ") || span.StartsWith("g ") || span.StartsWith("o\t") || span.StartsWith("g\t"))
             {
-                AddMesh();
+                AddObject();
                 currentMeshName = span[2..].Trim().ToString();
             }
         }
 
-        AddMesh();
+        AddObject();
 
         return doc;
 
-        // One mesh and one element per OBJ object or group, so the viewer can list, select and hide it.
-        void AddMesh()
+        // One element per OBJ object or group, with separate geometry for each topology.
+        void AddObject()
         {
-            if (meshIndices.Count == 0) return;
+            if (meshIndices.Count == 0 && lineIndices.Count == 0 && pointIndices.Count == 0) return;
 
-            int id = ++meshCounter;
+            int id = ++elementCounter;
 
-            // Keep only the vertices this object's faces use, so its bounds cover the object and not the file so far.
+            doc.Elements.Add(new SceneElement { Id = id, ModelId = 1, Name = currentMeshName, Category = "OBJ" });
+            AddGeometry(meshIndices, SceneTopology.Triangles, id);
+            AddGeometry(lineIndices, SceneTopology.Lines, id);
+            AddGeometry(pointIndices, SceneTopology.Points, id);
+        }
+
+        void AddGeometry(List<int> primitiveIndices, SceneTopology topology, int elementId)
+        {
+            if (primitiveIndices.Count == 0) return;
+
+            // Compact each topology independently so unused vertices do not affect its bounds.
             var meshVertices = new List<Vector3d>();
             var localIndex = new Dictionary<int, int>();
-            var indices = new int[meshIndices.Count];
+            var indices = new int[primitiveIndices.Count];
             for (int i = 0; i < indices.Length; i++)
             {
-                int v = meshIndices[i];
+                int v = primitiveIndices[i];
                 if (v >= vertices.Count)
                 {
-                    throw new InvalidDataException($"OBJ object '{currentMeshName}': face vertex {v + 1} is outside the {vertices.Count} vertices read so far.");
+                    throw new InvalidDataException($"OBJ object '{currentMeshName}': {topology} vertex {v + 1} is outside the {vertices.Count} vertices read so far.");
                 }
 
                 if (!localIndex.TryGetValue(v, out int local))
@@ -118,14 +155,33 @@ public static class ObjSceneReader
                 indices[i] = local;
             }
 
-            doc.Elements.Add(new SceneElement { Id = id, ModelId = 1, Name = currentMeshName, Category = "OBJ" });
-            doc.Geometries.Add(new SceneGeometry { Id = id, Vertices = meshVertices, Indices = indices });
-            doc.Instances.Add(new SceneInstance { ElementId = id, GeometryId = id, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
-            meshIndices.Clear();
+            int geometryId = doc.Geometries.Count + 1;
+            doc.Geometries.Add(new SceneGeometry { Id = geometryId, Topology = topology, Vertices = meshVertices, Indices = indices });
+            doc.Instances.Add(new SceneInstance { ElementId = elementId, GeometryId = geometryId, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
+            primitiveIndices.Clear();
         }
     }
 
-    private static int ParseFaceVertex(string token, int totalVerts)
+    private static string ReadContinuedRecord(StreamReader reader, string line)
+    {
+        var part = line.AsSpan().TrimEnd();
+        if (!part.EndsWith("\\")) return line;
+
+        var record = new StringBuilder();
+        do
+        {
+            record.Append(part[..^1]).Append(' ');
+            string? next = reader.ReadLine();
+            if (next is null)
+                throw new InvalidDataException("An OBJ line or point record ends with an unfinished continuation.");
+            part = next.AsSpan().TrimEnd();
+        }
+        while (part.EndsWith("\\"));
+
+        return record.Append(part).ToString();
+    }
+
+    private static int ParseVertex(string token, int totalVerts)
     {
         int slash = token.IndexOf('/');
         string numStr = slash >= 0 ? token.Substring(0, slash) : token;
