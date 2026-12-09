@@ -28,4 +28,75 @@ public class ObjSceneReaderTests
         Assert.Equal(3, scene.Geometries[1].Vertices.Count);
         Assert.Equal(Vector3d.UnitX, scene.Geometries[1].Vertices[0]);
     }
+
+    [Fact]
+    public void Load_PreservesMixedPrimitivesAndCompactsEachTopology()
+    {
+        const string obj = """
+            v 1 2 3
+            v 4 6 8
+            v 9 10 11
+            v 1000 1000 1000
+            o Mixed
+            l 1 2 3
+            p -2 1
+            f 1 2 3
+            v 20 21 22
+            g Line
+            l -4/1 -3/2
+            o Points
+            p -1 2
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["Mixed", "Line", "Points"], scene.Elements.Select(e => e.Name));
+        var mixed = scene.Instances.Where(i => i.ElementId == scene.Elements[0].Id)
+            .Select(i => scene.Geometries.Single(g => g.Id == i.GeometryId)).ToDictionary(g => g.Topology);
+        Assert.Equal(3, mixed.Count);
+        Assert.Equal([new(1, 2, 3), new(4, 6, 8), new(9, 10, 11)], mixed[SceneTopology.Triangles].Vertices);
+        Assert.Equal([0, 1, 2], mixed[SceneTopology.Triangles].Indices);
+        Assert.Equal([new(1, 2, 3), new(4, 6, 8), new(9, 10, 11)], mixed[SceneTopology.Lines].Vertices);
+        Assert.Equal([0, 1, 1, 2], mixed[SceneTopology.Lines].Indices);
+        Assert.Equal([new(9, 10, 11), new(1, 2, 3)], mixed[SceneTopology.Points].Vertices);
+        Assert.Equal([0, 1], mixed[SceneTopology.Points].Indices);
+        var line = scene.Geometries.Single(g => g.Id == Assert.Single(scene.Instances, i => i.ElementId == scene.Elements[1].Id).GeometryId);
+        Assert.Equal(SceneTopology.Lines, line.Topology);
+        Assert.Equal([new(4, 6, 8), new(9, 10, 11)], line.Vertices);
+        Assert.Equal([0, 1], line.Indices);
+        var points = scene.Geometries.Single(g => g.Id == Assert.Single(scene.Instances, i => i.ElementId == scene.Elements[2].Id).GeometryId);
+        Assert.Equal(SceneTopology.Points, points.Topology);
+        Assert.Equal([new(20, 21, 22), new(4, 6, 8)], points.Vertices);
+        Assert.Equal([0, 1], points.Indices);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_RoundTripsPlacedLinesAndPoints(bool indexed)
+    {
+        var scene = new SceneDocument();
+        Vector3d[] vertices = [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ];
+        scene.AddMesh("Lines", vertices, indexed ? [2, 0, 1, 2] : []);
+        scene.Geometries[0].Topology = SceneTopology.Lines;
+        scene.AddMesh("Points", vertices, indexed ? [3, 1, 3] : []);
+        scene.Geometries[1].Topology = SceneTopology.Points;
+        var offset = new Vector3d(10, 20, 30);
+        foreach (var instance in scene.Instances)
+            instance.Transform = new(Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, offset);
+        using var writer = new StringWriter();
+        ObjSceneWriter.Write(scene, writer);
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(writer.ToString()));
+
+        var loaded = ObjSceneReader.Load(input);
+
+        Assert.Empty(loaded.Validate());
+        Assert.Equal(["Lines", "Points"], loaded.Elements.Select(e => e.Name));
+        Assert.Equal([SceneTopology.Lines, SceneTopology.Points], loaded.Geometries.Select(g => g.Topology));
+        int[] lineIndices = indexed ? [2, 0, 1, 2] : [0, 1, 2, 3];
+        int[] pointIndices = indexed ? [3, 1, 3] : [0, 1, 2, 3];
+        Assert.Equal(lineIndices.Select(i => vertices[i] + offset), loaded.Geometries[0].Indices.Select(i => loaded.Geometries[0].Vertices[i]));
+        Assert.Equal(pointIndices.Select(i => vertices[i] + offset), loaded.Geometries[1].Indices.Select(i => loaded.Geometries[1].Vertices[i]));
+    }
 }
