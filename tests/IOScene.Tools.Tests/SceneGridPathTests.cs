@@ -78,6 +78,68 @@ public class SceneGridPathTests
         Assert.Null(SceneGrid.NearestAxisIntersection(grid, new(1, 0)));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SharedDecimalEndpointIsExactInEitherAxisOrder(bool swap)
+    {
+        var endpoint = new Vector3d(0.1, 0, 0);
+        var a = new SceneGridPath { Points = [Vector3d.Zero, endpoint] };
+        var b = new SceneGridPath { Points = [Vector3d.UnitX, endpoint] };
+        var grid = new SceneGridSystem { Paths = swap ? [b, a] : [a, b] };
+
+        var crossing = SceneGrid.NearestAxisIntersection(grid, new(0.1, 0))!.Value;
+
+        Assert.Equal(new Vector2d(0.1, 0), crossing.Point);
+        Assert.Equal(0, crossing.Distance);
+    }
+
+    [Fact]
+    public void CoincidentPathsDoNotCrossAtAnInteriorVertex()
+    {
+        var a = new SceneGridPath { Points = [Vector3d.Zero, Vector3d.UnitX, new(2, 0, 0)] };
+        var b = new SceneGridPath { Points = [.. a.Points] };
+        var grid = new SceneGridSystem { Paths = [a, b] };
+
+        Assert.Null(SceneGrid.NearestAxisIntersection(grid, new(1, 0)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OverlapDoesNotHideASeparateCrossing(bool segmentOnly)
+    {
+        var line = new SceneGridLine { Start = Vector3d.Zero, End = new(4, 0, 0) };
+        var path = new SceneGridPath { Points = [Vector3d.Zero, Vector3d.UnitX, new(2, 1, 0), new(3, -1, 0)] };
+        var grid = new SceneGridSystem { Lines = [line], Paths = [path] };
+
+        var crossing = SceneGrid.NearestAxisIntersection(grid, new(1, 0), segmentOnly)!.Value;
+
+        Assert.Same(line, crossing.First.Line);
+        Assert.Same(path, crossing.Second.Path);
+        Assert.Equal(new Vector2d(2.5, 0), crossing.Point);
+    }
+
+    [Fact]
+    public void IntersectionInsideAnOverlapIsNotAnIsolatedCrossing()
+    {
+        var line = new SceneGridLine { Start = new(0, -3, 0), End = new(0, 3, 0) };
+        var path = new SceneGridPath { Points = [new(0, -2, 0), new(0, 2, 0), new(1, 2, 0), new(-1, 0, 0)] };
+        var grid = new SceneGridSystem { Lines = [line], Paths = [path] };
+
+        Assert.Null(SceneGrid.NearestAxisIntersection(grid, new(0, 1), segmentOnly: true));
+    }
+
+[Fact]
+    public void RoundedIntersectionOnADiagonalOverlapIsExcluded()
+    {
+        var line = new SceneGridLine { Start = Vector3d.Zero, End = new(3, 7, 0) };
+        var path = new SceneGridPath { Points = [Vector3d.Zero, line.End, new(1, 7, 0), new(1, 0, 0)] };
+        var grid = new SceneGridSystem { Lines = [line], Paths = [path] };
+
+        Assert.Null(SceneGrid.NearestAxisIntersection(grid, new(1, 7d / 3)));
+    }
+
     [Fact]
     public void ClosestOfSeveralCrossingsAndLineOnlyParity()
     {

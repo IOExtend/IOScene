@@ -123,8 +123,8 @@ public static class SceneGrid
     }
 
     /// <summary>Finds the nearest unique intersection of distinct authored axes in the XY plane.
-    /// Paths are always bounded to stored segments. Collinear overlaps and self-intersections of a single axis
-    /// are not crossings. A single shared endpoint of two bounded collinear segments is a crossing.</summary>
+    /// Paths are always bounded to stored segments. A shared endpoint counts if it is isolated from collinear
+    /// overlaps between the same two axes. Self-intersections of one axis are ignored.</summary>
     /// <param name="grid">The scene grid to search.</param>
     /// <param name="point">Query point in scene metres.</param>
     /// <param name="segmentOnly">Bound straight axes to their stored endpoints as well.</param>
@@ -138,22 +138,41 @@ public static class SceneGrid
         {
             for (int j = i + 1; j < axes.Length; j++)
             {
-                foreach (var first in axes[i].Segments)
-                {
-                    foreach (var second in axes[j].Segments)
-                    {
-                        if (Intersection(first, second) is not Vector2d crossing) continue;
-                        double distance = Distance(point, crossing);
-                        if (best is null || distance < best.Value.Distance)
-                            best = new(axes[i].Axis, axes[j].Axis, crossing, distance);
-                    }
-                }
+                var crossing = NearestCrossing(axes[i].Segments, axes[j].Segments, point);
+                if (crossing is { } match && (best is null || match.Distance < best.Value.Distance))
+                    best = new(axes[i].Axis, axes[j].Axis, match.Point, match.Distance);
             }
         }
         return best;
     }
 
-    private readonly record struct AxisSegment(Vector2d Start, Vector2d Direction, bool Bounded);
+    private readonly record struct AxisSegment(Vector2d Start, Vector2d End, Vector2d Direction, bool Bounded);
+
+    private readonly record struct SegmentContact(Vector2d Start, Vector2d End)
+    {
+        public bool IsPoint => Start == End;
+
+        public bool Covers(Vector2d point, AxisSegment first, AxisSegment second)
+        {
+            if (point == Start || point == End) return true;
+
+            var direction = Subtract(End, Start);
+            bool useX = Math.Abs(direction.X) >= Math.Abs(direction.Y);
+            var coordinate = useX ? point.X : point.Y;
+            var start = useX ? Start.X : Start.Y;
+            var end = useX ? End.X : End.Y;
+            if (coordinate < Math.Min(start, end) || coordinate > Math.Max(start, end)) return false;
+
+            double denominator = Cross(first.Direction, second.Direction);
+            if (denominator == 0) return Cross(Subtract(point, Start), direction) == 0;
+
+            // Test the intersection on its source line before division can round it off the overlap.
+            double numerator = Cross(Subtract(second.Start, first.Start), second.Direction);
+            double startSide = Cross(Subtract(first.Start, Start), direction) * denominator;
+            double directionSide = Cross(first.Direction, direction) * numerator;
+            return double.IsFinite(startSide) && startSide == -directionSide;
+        }
+    }
 
     private static IEnumerable<GridAxis> Axes(SceneGridSystem grid)
     {
@@ -167,45 +186,115 @@ public static class SceneGrid
         if (axis.Line is { } line)
         {
             var direction = XY(line.End - line.Start);
-            var start = XY(line.Start);
-            if (Dot(direction, direction) != 0) yield return new(start, direction, segmentOnly);
+            if (Dot(direction, direction) != 0) yield return new(XY(line.Start), XY(line.End), direction, segmentOnly);
             yield break;
         }
 
         var points = axis.Path!.Points;
         for (int i = 1; i < points.Count; i++)
         {
-            var start = XY(points[i - 1]);
             var direction = XY(points[i] - points[i - 1]);
-            if (Dot(direction, direction) != 0) yield return new(start, direction, true);
+            if (Dot(direction, direction) != 0) yield return new(XY(points[i - 1]), XY(points[i]), direction, true);
         }
     }
 
-    private static Vector2d? Intersection(AxisSegment first, AxisSegment second)
+    private static (Vector2d Point, double Distance)? NearestCrossing(AxisSegment[] first, AxisSegment[] second, Vector2d query)
     {
+        (Vector2d Point, double Distance, AxisSegment Left, AxisSegment Right)? nearest = null;
+        List<SegmentContact>? overlaps = null;
+        foreach (var (contact, left, right) in Contacts(first, second))
+        {
+            if (contact.IsPoint)
+                Consider(contact.Start, left, right);
+            else
+                (overlaps ??= []).Add(contact);
+        }
+
+        // Only rescan this pair if a shared interval covers its closest point contact.
+        if (overlaps is not null && nearest is { } match && IsCovered(match.Point, match.Left, match.Right, overlaps))
+        {
+            nearest = null;
+            foreach (var (contact, left, right) in Contacts(first, second))
+            {
+                if (contact.IsPoint && !IsCovered(contact.Start, left, right, overlaps))
+                    Consider(contact.Start, left, right);
+            }
+        }
+        return nearest is { } crossing ? (crossing.Point, crossing.Distance) : null;
+
+        void Consider(Vector2d point, AxisSegment left, AxisSegment right)
+        {
+            double distance = Distance(query, point);
+            if (nearest is null || distance < nearest.Value.Distance) nearest = (point, distance, left, right);
+        }
+    }
+
+    private static bool IsCovered(Vector2d point, AxisSegment left, AxisSegment right, List<SegmentContact> overlaps)
+    {
+        foreach (var overlap in overlaps)
+            if (overlap.Covers(point, left, right)) return true;
+        return false;
+    }
+
+    private static IEnumerable<(SegmentContact Contact, AxisSegment Left, AxisSegment Right)> Contacts(
+        AxisSegment[] first, AxisSegment[] second)
+    {
+        foreach (var left in first)
+        {
+            foreach (var right in second)
+            {
+                if (Intersection(left, right) is { } contact) yield return (contact, left, right);
+            }
+        }
+    }
+
+    private static SegmentContact? Intersection(AxisSegment first, AxisSegment second)
+    {
+        Vector2d? sharedEndpoint = null;
+        if (first.Start == second.Start || first.Start == second.End) sharedEndpoint = first.Start;
+        else if (first.End == second.Start || first.End == second.End) sharedEndpoint = first.End;
+
         Vector2d delta = Subtract(second.Start, first.Start);
         Vector2d u = first.Direction, v = second.Direction;
         double denominator = Cross(u, v);
         if (denominator != 0)
         {
+            if (sharedEndpoint is { } endpoint) return new(endpoint, endpoint);
             double t = Cross(delta, v) / denominator;
             double s = Cross(delta, u) / denominator;
             if (first.Bounded && (t < 0 || t > 1) || second.Bounded && (s < 0 || s > 1)) return null;
-            return Along(first, t);
+            var point = s is 0 or 1 ? Along(second, s) : Along(first, t);
+            return new(point, point);
         }
 
-        // Only a single contact point, not an interval of overlap, is a unique collinear intersection.
-        if (!first.Bounded || !second.Bounded || Cross(delta, u) != 0) return null;
-        double squared = Dot(u, u);
-        double t0 = Dot(delta, u) / squared;
-        double t1 = Dot(Subtract(Along(second, 1), first.Start), u) / squared;
-        double min = Math.Max(0, Math.Min(t0, t1));
-        double max = Math.Min(1, Math.Max(t0, t1));
-        return min == max ? Along(first, min) : null;
+        if (sharedEndpoint is null && Cross(delta, u) != 0) return null;
+        if (!first.Bounded) return second.Bounded ? new(second.Start, second.End) : null;
+        if (!second.Bounded) return new(first.Start, first.End);
+
+        // Compare stored endpoints along the dominant coordinate to keep endpoint contacts exact.
+        bool useX = Math.Abs(u.X) >= Math.Abs(u.Y);
+        var (firstStart, firstEnd) = OrderedEndpoints(first);
+        var (secondStart, secondEnd) = OrderedEndpoints(second);
+        var start = Coordinate(firstStart) >= Coordinate(secondStart) ? firstStart : secondStart;
+        var end = Coordinate(firstEnd) <= Coordinate(secondEnd) ? firstEnd : secondEnd;
+        int order = Coordinate(start).CompareTo(Coordinate(end));
+        if (order > 0) return null;
+        if (order == 0) return new(start, start);
+        return new(start, end);
+
+        double Coordinate(Vector2d point) => useX ? point.X : point.Y;
+
+        (Vector2d Start, Vector2d End) OrderedEndpoints(AxisSegment segment) =>
+            Coordinate(segment.Start) <= Coordinate(segment.End) ? (segment.Start, segment.End) : (segment.End, segment.Start);
     }
 
     private static Vector2d Along(AxisSegment segment, double t) =>
-        new(segment.Start.X + t * segment.Direction.X, segment.Start.Y + t * segment.Direction.Y);
+        t switch
+        {
+            0 => segment.Start,
+            1 => segment.End,
+            _ => new(segment.Start.X + t * segment.Direction.X, segment.Start.Y + t * segment.Direction.Y),
+        };
 
     private static Vector2d Subtract(Vector2d a, Vector2d b) => new(a.X - b.X, a.Y - b.Y);
 

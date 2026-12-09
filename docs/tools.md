@@ -89,8 +89,8 @@ the coordinates stored in the scene and search straight lines only, as before. `
 `NearestAxisIntersection` additionally search `SceneGridSystem.Paths`, returning the original authored line or path
 and the closest point or crossing. Paths are always bounded by their stored segments; pass `segmentOnly: true`
 to also bound straight axes (otherwise they are extended). Zero-length projected segments and self-intersections of
-one axis are ignored. Collinear overlaps have no unique crossing, but a single shared endpoint of two bounded
-collinear segments counts.
+one axis are ignored. A shared endpoint counts as a crossing if it lies outside all collinear overlaps of the two
+axes. A pair of axes can still cross elsewhere when part of their lengths overlap.
 
 `BcfClashWriter.Write` writes existing `SceneClashTest` results as [BCF 2.1](https://github.com/buildingSMART/BCF-XML/blob/release_2_1/Documentation/README.md)
 topics. The caller supplies the author and creation timestamp. Components use the scene's IFC GlobalIds. A viewpoint
