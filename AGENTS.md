@@ -15,7 +15,7 @@
 ## Compatibility
 
 - Patch releases in the 0.x line may add compatible features or fix defects. Consumers must be able to ignore new optional members and new values of open enums while still producing correct results for the scenes they already handle. Do not change existing meanings, units, defaults, positional record parameters, public members or enum ordering. Omit new optional members or lists from JSON when null or empty, as specified by the contract. Never regenerate existing golden files to make tests pass.
-- Update contract documentation, key registry where applicable, public XML documentation and tests together. Changes that cannot be ignored correctly are breaking changes and need a coordinated minor-version plan across dependent adapters and consumers.
+- Update contract documentation, key registry where applicable, public XML documentation and tests together. Coordinate breaking changes across dependent adapters and consumers in a minor release.
 - Keep the package-validation baseline intact. Check package compatibility with `dotnet pack`. For unreleased cross-repo work use a local package feed as described in CONTRIBUTING.md; do not commit machine-specific NuGet configuration.
 
 ## Build and verification
