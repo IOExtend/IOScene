@@ -62,7 +62,7 @@ public static class ObjSceneReader
             }
             else if (span.StartsWith("f ") || span.StartsWith("f\t"))
             {
-                var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4)
                 {
                     // Triangle or fan triangulation
@@ -173,7 +173,7 @@ public static class ObjSceneReader
             record.Append(part[..^1]).Append(' ');
             string? next = reader.ReadLine();
             if (next is null)
-                throw new InvalidDataException("An OBJ line or point record ends with an unfinished continuation.");
+                throw new InvalidDataException("An OBJ primitive record ends with an unfinished continuation.");
             part = next.AsSpan().TrimEnd();
         }
         while (part.EndsWith("\\"));
