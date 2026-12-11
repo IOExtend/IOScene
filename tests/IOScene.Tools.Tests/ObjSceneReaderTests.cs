@@ -72,6 +72,7 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
+    [InlineData("f", SceneTopology.Triangles, new[] { 0, 1, 2, 0, 2, 3 })]
     [InlineData("l", SceneTopology.Lines, new[] { 0, 1, 1, 2, 2, 3 })]
     [InlineData("p", SceneTopology.Points, new[] { 0, 1, 2, 3 })]
     public void Load_ReadsContinuedPrimitiveRecords(string record, SceneTopology topology, int[] indices)
@@ -99,6 +100,29 @@ public class ObjSceneReaderTests
         Assert.Equal([Vector3d.Zero, Vector3d.UnitX, new(1, 1, 0), Vector3d.UnitY], geometry.Vertices);
         Assert.Equal(indices, geometry.Indices);
         Assert.Equal(SceneTopology.Points, scene.Geometries[1].Topology);
+    }
+
+    [Theory]
+    [InlineData("f 1 2 3 \\", "4")]
+    [InlineData("f\\", "1 2 3 4")]
+    public void Load_ContinuedFaceKeepsVerticesBeyondFirstTriangle(string firstLine, string continuation)
+    {
+        string obj = $$"""
+            v 0 0 0
+            v 2 0 0
+            v 2 1 0
+            v 0 1 0
+            {{firstLine}}
+              {{continuation}}
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal([new(0, 0, 0), new(2, 0, 0), new(2, 1, 0), new(0, 1, 0)], geometry.Vertices);
+        Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
     }
 
     [Fact]
