@@ -152,6 +152,27 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
+    [InlineData("v 0 0 0 # source folder C:\\")]
+    [InlineData("v 0 \\\n0 0 # source folder C:\\")]
+    [InlineData("v\\ # first vertex\n0 0 0")]
+    public void Load_IgnoresInlineCommentsWhenReadingVertexContinuations(string firstVertex)
+    {
+        string obj = $$"""
+            {{firstVertex}}
+            v 1 0 0
+            v 0 1 0
+            f -3 -2 -1
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        var triangle = Assert.Single(scene.Geometries);
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], triangle.Vertices);
+        Assert.Equal([0, 1, 2], triangle.Indices);
+    }
+
+    [Theory]
     [InlineData("l", SceneTopology.Lines)]
     [InlineData("p", SceneTopology.Points)]
     public void Load_ContinuesLineOrPointImmediatelyAfterKeyword(string record, SceneTopology topology)

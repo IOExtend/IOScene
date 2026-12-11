@@ -27,7 +27,8 @@ ObjSceneWriter.Save(scene, "model.obj");
 It flattens the node placements into one model and imports triangle, line and point primitives. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. Vertex, face, line and point records may use OBJ line continuations.
-The reader assumes metres with Z up and ignores MTL libraries.
+The reader ignores inline comments on those records before checking for continuations.
+It assumes metres with Z up and ignores MTL libraries.
 
 `ObjSceneWriter` bakes placed vertices into OBJ with Z up and writes triangle faces, line segments and points.
 Its text-writer overload can also write an adjacent MTL library with effective colours and opacity.

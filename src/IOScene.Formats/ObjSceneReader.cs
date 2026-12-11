@@ -164,12 +164,13 @@ public static class ObjSceneReader
 
     private static bool IsGeometryRecord(ReadOnlySpan<char> span, char keyword) =>
         span.Length >= 2 && span[0] == keyword &&
-        (span[1] is ' ' or '\t' || (span.Length == 2 && span[1] == '\\'));
+        (span[1] is ' ' or '\t' || (span[1] == '\\' && WithoutComment(span).TrimEnd().Length == 2));
 
     private static string ReadContinuedRecord(StreamReader reader, string line)
     {
-        var part = line.AsSpan().TrimEnd();
-        if (!part.EndsWith("\\")) return line;
+        var content = WithoutComment(line.AsSpan());
+        var part = content.TrimEnd();
+        if (!part.EndsWith("\\")) return content.Length == line.Length ? line : content.ToString();
 
         var record = new StringBuilder();
         do
@@ -178,11 +179,17 @@ public static class ObjSceneReader
             string? next = reader.ReadLine();
             if (next is null)
                 throw new InvalidDataException("An OBJ geometry record ends with an unfinished continuation.");
-            part = next.AsSpan().TrimEnd();
+            part = WithoutComment(next.AsSpan()).TrimEnd();
         }
         while (part.EndsWith("\\"));
 
         return record.Append(part).ToString();
+    }
+
+    private static ReadOnlySpan<char> WithoutComment(ReadOnlySpan<char> line)
+    {
+        int comment = line.IndexOf('#');
+        return comment < 0 ? line : line[..comment];
     }
 
     private static int ParseVertex(string token, int totalVerts)
