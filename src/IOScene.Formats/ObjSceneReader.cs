@@ -47,9 +47,9 @@ public static class ObjSceneReader
             var span = line.AsSpan().Trim();
             if (span.IsEmpty || span[0] == '#') continue;
 
-            if (span.StartsWith("v ") || span.StartsWith("v\t"))
+            if (IsGeometryRecord(span, 'v'))
             {
-                var parts = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4 &&
                     double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
                     double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
@@ -60,7 +60,7 @@ public static class ObjSceneReader
                     vertices.Add(new Vector3d(x, y, z));
                 }
             }
-            else if (span.StartsWith("f ") || span.StartsWith("f\t") || span.SequenceEqual("f\\"))
+            else if (IsGeometryRecord(span, 'f'))
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4)
@@ -82,7 +82,7 @@ public static class ObjSceneReader
                     }
                 }
             }
-            else if (span.StartsWith("l ") || span.StartsWith("l\t"))
+            else if (IsGeometryRecord(span, 'l'))
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 int previous = -1;
@@ -97,7 +97,7 @@ public static class ObjSceneReader
                     previous = current;
                 }
             }
-            else if (span.StartsWith("p ") || span.StartsWith("p\t"))
+            else if (IsGeometryRecord(span, 'p'))
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 for (int i = 1; i < parts.Length; i++)
@@ -162,10 +162,15 @@ public static class ObjSceneReader
         }
     }
 
+    private static bool IsGeometryRecord(ReadOnlySpan<char> span, char keyword) =>
+        span.Length >= 2 && span[0] == keyword &&
+        (span[1] is ' ' or '\t' || (span[1] == '\\' && WithoutComment(span).TrimEnd().Length == 2));
+
     private static string ReadContinuedRecord(StreamReader reader, string line)
     {
-        var part = line.AsSpan().TrimEnd();
-        if (!part.EndsWith("\\")) return line;
+        var content = WithoutComment(line.AsSpan());
+        var part = content.TrimEnd();
+        if (!part.EndsWith("\\")) return content.Length == line.Length ? line : content.ToString();
 
         var record = new StringBuilder();
         do
@@ -173,12 +178,18 @@ public static class ObjSceneReader
             record.Append(part[..^1]).Append(' ');
             string? next = reader.ReadLine();
             if (next is null)
-                throw new InvalidDataException("An OBJ primitive record ends with an unfinished continuation.");
-            part = next.AsSpan().TrimEnd();
+                throw new InvalidDataException("An OBJ geometry record ends with an unfinished continuation.");
+            part = WithoutComment(next.AsSpan()).TrimEnd();
         }
         while (part.EndsWith("\\"));
 
         return record.Append(part).ToString();
+    }
+
+    private static ReadOnlySpan<char> WithoutComment(ReadOnlySpan<char> line)
+    {
+        int comment = line.IndexOf('#');
+        return comment < 0 ? line : line[..comment];
     }
 
     private static int ParseVertex(string token, int totalVerts)
