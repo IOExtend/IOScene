@@ -125,6 +125,53 @@ public class ObjSceneReaderTests
         Assert.Equal([0, 1, 2, 0, 2, 3], geometry.Indices);
     }
 
+    [Theory]
+    [InlineData("v 1 \\", "2 \\")]
+    [InlineData("v\\", "1 2 \\")]
+    public void Load_ContinuedVertexKeepsItsOrdinalAndCoordinates(string firstLine, string secondLine)
+    {
+        string obj = $$"""
+            {{firstLine}}
+                {{secondLine}}
+                3
+            v 4 5 6
+            v 7 8 10
+            o Triangle
+            f -3 -2 -1
+            g FirstVertex
+            p 1
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["Triangle", "FirstVertex"], scene.Elements.Select(element => element.Name));
+        Assert.Equal([new(1, 2, 3), new(4, 5, 6), new(7, 8, 10)], scene.Geometries[0].Vertices);
+        Assert.Equal([0, 1, 2], scene.Geometries[0].Indices);
+        Assert.Equal(new Vector3d(1, 2, 3), Assert.Single(scene.Geometries[1].Vertices));
+    }
+
+    [Theory]
+    [InlineData("l", SceneTopology.Lines)]
+    [InlineData("p", SceneTopology.Points)]
+    public void Load_ContinuesLineOrPointImmediatelyAfterKeyword(string record, SceneTopology topology)
+    {
+        string obj = $$"""
+            v 1 2 3
+            v 4 5 6
+            {{record}}\
+                -2 -1
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(topology, geometry.Topology);
+        Assert.Equal([new(1, 2, 3), new(4, 5, 6)], geometry.Vertices);
+        Assert.Equal([0, 1], geometry.Indices);
+    }
+
     [Fact]
     public void Load_RejectsAnUnfinishedPrimitiveContinuation()
     {
