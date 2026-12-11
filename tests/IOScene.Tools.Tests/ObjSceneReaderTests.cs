@@ -102,16 +102,18 @@ public class ObjSceneReaderTests
         Assert.Equal(SceneTopology.Points, scene.Geometries[1].Topology);
     }
 
-    [Fact]
-    public void Load_ContinuedFaceKeepsVerticesBeyondFirstTriangle()
+    [Theory]
+    [InlineData("f 1 2 3 \\", "4")]
+    [InlineData("f\\", "1 2 3 4")]
+    public void Load_ContinuedFaceKeepsVerticesBeyondFirstTriangle(string firstLine, string continuation)
     {
-        const string obj = """
+        string obj = $$"""
             v 0 0 0
             v 2 0 0
             v 2 1 0
             v 0 1 0
-            f 1 2 3 \
-              4
+            {{firstLine}}
+              {{continuation}}
             """;
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
 

@@ -60,7 +60,7 @@ public static class ObjSceneReader
                     vertices.Add(new Vector3d(x, y, z));
                 }
             }
-            else if (span.StartsWith("f ") || span.StartsWith("f\t"))
+            else if (span.StartsWith("f ") || span.StartsWith("f\t") || span.SequenceEqual("f\\"))
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4)
