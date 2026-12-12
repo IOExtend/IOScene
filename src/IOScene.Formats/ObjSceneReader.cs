@@ -66,13 +66,13 @@ public static class ObjSceneReader
             }
             else if (span.StartsWith("vn", StringComparison.Ordinal) && IsGeometryRecord(span[1..], 'n'))
             {
-                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = ReadContinuedRecord(reader, line, ignoreUnfinished: true).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 // Keep the index even if the normal is unusable; subsequent vn records retain their indices.
                 normals.Add(parts.Length >= 4 &&
                     double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
                     double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
                     double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z)
-                    ? new Vector3d(x, y, z)
+                    ? NormalizeNormal(new(x, y, z))
                     : Vector3d.Zero);
             }
             else if (IsGeometryRecord(span, 'f'))
@@ -167,7 +167,14 @@ public static class ObjSceneReader
         }
 
         bool IsUsableNormal(int index) => (uint)index < (uint)normals.Count &&
-            normals[index].LengthSquared is > 1e-24 and < double.PositiveInfinity;
+            normals[index] != Vector3d.Zero;
+    }
+
+    private static Vector3d NormalizeNormal(Vector3d normal)
+    {
+        // Scale before computing the length so finite components do not overflow or underflow when squared.
+        double scale = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
+        return scale > 0 && double.IsFinite(scale) ? (normal / scale).Normalized() : Vector3d.Zero;
     }
 
     private readonly record struct ObjCorner(int Vertex, int Normal);
@@ -299,7 +306,7 @@ public static class ObjSceneReader
         span.Length >= 2 && span[0] == keyword &&
         (span[1] is ' ' or '\t' || (span[1] == '\\' && WithoutComment(span).TrimEnd().Length == 2));
 
-    private static string ReadContinuedRecord(StreamReader reader, string line)
+    private static string ReadContinuedRecord(StreamReader reader, string line, bool ignoreUnfinished = false)
     {
         var content = WithoutComment(line.AsSpan());
         var part = content.TrimEnd();
@@ -311,7 +318,10 @@ public static class ObjSceneReader
             record.Append(part[..^1]).Append(' ');
             string? next = reader.ReadLine();
             if (next is null)
+            {
+                if (ignoreUnfinished) return string.Empty;
                 throw new InvalidDataException("An OBJ geometry record ends with an unfinished continuation.");
+            }
             part = WithoutComment(next.AsSpan()).TrimEnd();
         }
         while (part.EndsWith("\\"));

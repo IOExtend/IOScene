@@ -63,9 +63,65 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
+    [InlineData(double.Epsilon)]
+    [InlineData(1e-13)]
+    [InlineData(1e155)]
+    [InlineData(double.MaxValue)]
+    public void Load_NormalizesFiniteNonzeroNormalsWithoutLosingSeams(double scale)
+    {
+        string obj = FormattableString.Invariant($"""
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            v 0 0 1
+            vn {scale:R} 0 {scale:R}
+            vn 0 1 0
+            f 1//1 2//1 3//1
+            f 1//2 4//2 2//2
+            """);
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var mesh = Assert.Single(scene.Geometries);
+        Assert.Equal(6, mesh.Vertices.Count);
+        Assert.NotNull(mesh.Normals);
+        var direction = new Vector3d(1, 0, 1).Normalized();
+        Assert.All(mesh.Indices.Take(3), i => Assert.Equal(direction, mesh.Normals[i]));
+        Assert.All(mesh.Indices.Skip(3), i => Assert.Equal(Vector3d.UnitY, mesh.Normals[i]));
+    }
+
+    [Theory]
+    [InlineData("1 2 3", false)]
+    [InlineData("1//1 2//1 3//1", true)]
+    public void Load_KeepsGeometryBeforeAnUnfinishedUnusedNormal(string face, bool hasNormals)
+    {
+        string obj = $$"""
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            vn 0 0 1
+            f {{face}}
+            vn 0 0 \
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var mesh = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2], mesh.Indices);
+        if (hasNormals)
+            Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ], mesh.Normals);
+        else
+            Assert.Null(mesh.Normals);
+    }
+
+    [Theory]
     [InlineData("1")]
     [InlineData("1//2")]
     [InlineData("1//3")]
+    [InlineData("1//4")]
+    [InlineData("1//5")]
     public void Load_IncompleteOrUnusableNormalsKeepTheUnsplitMesh(string corner)
     {
         string obj = $"""
@@ -75,6 +131,8 @@ public class ObjSceneReaderTests
             v 0 0 2
             vn 0 0 1
             vn 0 0 0
+            vn 0 NaN 1
+            vn Infinity 0 1
             f 1//1 2//1 3//1
             f {corner} 4//1 2//1
             """;
