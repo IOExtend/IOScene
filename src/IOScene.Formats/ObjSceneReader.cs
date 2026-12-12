@@ -6,7 +6,7 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports Wavefront OBJ models (.obj) into a scene with one model: each object or group
 /// (<c>o</c>/<c>g</c>) becomes one element drawn by one geometry per topology with only the vertices its primitives use,
-/// without changing the up axis. Material (<c>.mtl</c>) files are not read.
+/// without changing the up axis. Complete face normals are retained. Material (<c>.mtl</c>) files are not read.
 /// </summary>
 public static class ObjSceneReader
 {
@@ -36,9 +36,10 @@ public static class ObjSceneReader
         using var reader = new StreamReader(stream, System.Text.Encoding.UTF8);
 
         var vertices = new List<Vector3d>();
-        var meshIndices = new List<int>();
-        var lineIndices = new List<int>();
-        var pointIndices = new List<int>();
+        var normals = new List<Vector3d>();
+        var meshIndices = new List<ObjCorner>();
+        var lineIndices = new List<ObjCorner>();
+        var pointIndices = new List<ObjCorner>();
         var currentMeshName = "DefaultMesh";
         var doc = new SceneDocument { Title = documentTitle };
         doc.Models.Add(new SceneModel { Id = 1, Key = modelKey, Name = documentTitle, Path = path, SourceFormat = "obj" });
@@ -63,11 +64,22 @@ public static class ObjSceneReader
                     vertices.Add(new Vector3d(x, y, z));
                 }
             }
+            else if (span.StartsWith("vn", StringComparison.Ordinal) && IsGeometryRecord(span[1..], 'n'))
+            {
+                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                // Keep the index even if the normal is unusable; subsequent vn records retain their indices.
+                normals.Add(parts.Length >= 4 &&
+                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
+                    double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
+                    double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z)
+                    ? new Vector3d(x, y, z)
+                    : Vector3d.Zero);
+            }
             else if (IsGeometryRecord(span, 'f'))
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4)
-                    AddFace(parts, vertices, meshIndices);
+                    AddFace(parts, vertices, normals.Count, meshIndices);
             }
             else if (IsGeometryRecord(span, 'l'))
             {
@@ -78,8 +90,8 @@ public static class ObjSceneReader
                     int current = ParseVertex(parts[i], vertices.Count);
                     if (previous >= 0 && current >= 0)
                     {
-                        lineIndices.Add(previous);
-                        lineIndices.Add(current);
+                        lineIndices.Add(new(previous, -1));
+                        lineIndices.Add(new(current, -1));
                     }
                     previous = current;
                 }
@@ -90,7 +102,7 @@ public static class ObjSceneReader
                 for (int i = 1; i < parts.Length; i++)
                 {
                     int vertex = ParseVertex(parts[i], vertices.Count);
-                    if (vertex >= 0) pointIndices.Add(vertex);
+                    if (vertex >= 0) pointIndices.Add(new(vertex, -1));
                 }
             }
             else if (span.StartsWith("o ") || span.StartsWith("g ") || span.StartsWith("o\t") || span.StartsWith("g\t"))
@@ -117,49 +129,60 @@ public static class ObjSceneReader
             AddGeometry(pointIndices, SceneTopology.Points, id);
         }
 
-        void AddGeometry(List<int> primitiveIndices, SceneTopology topology, int elementId)
+        void AddGeometry(List<ObjCorner> primitiveIndices, SceneTopology topology, int elementId)
         {
             if (primitiveIndices.Count == 0) return;
 
             // Compact each topology independently so unused vertices do not affect its bounds.
             var meshVertices = new List<Vector3d>();
-            var localIndex = new Dictionary<int, int>();
+            // A scene channel is either complete or absent. Never invent normals for missing corners.
+            var meshNormals = topology == SceneTopology.Triangles && primitiveIndices.All(c => IsUsableNormal(c.Normal))
+                ? new List<Vector3d>() : null;
+            var localIndex = new Dictionary<ObjCorner, int>();
             var indices = new int[primitiveIndices.Count];
             for (int i = 0; i < indices.Length; i++)
             {
-                int v = primitiveIndices[i];
+                var corner = primitiveIndices[i];
+                int v = corner.Vertex;
                 if (v >= vertices.Count)
                 {
                     throw new InvalidDataException($"OBJ object '{currentMeshName}': {topology} vertex {v + 1} is outside the {vertices.Count} vertices read so far.");
                 }
 
-                if (!localIndex.TryGetValue(v, out int local))
+                var key = meshNormals is null ? new ObjCorner(v, -1) : corner;
+                if (!localIndex.TryGetValue(key, out int local))
                 {
                     local = meshVertices.Count;
-                    localIndex.Add(v, local);
+                    localIndex.Add(key, local);
                     meshVertices.Add(vertices[v]);
+                    meshNormals?.Add(normals[corner.Normal]);
                 }
                 indices[i] = local;
             }
 
             int geometryId = doc.Geometries.Count + 1;
-            doc.Geometries.Add(new SceneGeometry { Id = geometryId, Topology = topology, Vertices = meshVertices, Indices = indices });
+            doc.Geometries.Add(new SceneGeometry { Id = geometryId, Topology = topology, Vertices = meshVertices, Indices = indices, Normals = meshNormals });
             doc.Instances.Add(new SceneInstance { ElementId = elementId, GeometryId = geometryId, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
             primitiveIndices.Clear();
         }
+
+        bool IsUsableNormal(int index) => (uint)index < (uint)normals.Count &&
+            normals[index].LengthSquared is > 1e-24 and < double.PositiveInfinity;
     }
 
-    private static void AddFace(string[] parts, List<Vector3d> vertices, List<int> indices)
+    private readonly record struct ObjCorner(int Vertex, int Normal);
+
+    private static void AddFace(string[] parts, List<Vector3d> vertices, int normalCount, List<ObjCorner> indices)
     {
         int count = parts.Length - 1;
         if (count is > 3 and <= MaxEarClippingVertices)
         {
-            Span<int> face = stackalloc int[count];
+            Span<ObjCorner> face = stackalloc ObjCorner[count];
             bool allResolved = true;
             for (int i = 0; i < count; i++)
             {
-                face[i] = ParseVertex(parts[i + 1], vertices.Count);
-                allResolved &= (uint)face[i] < (uint)vertices.Count;
+                face[i] = ParseCorner(parts[i + 1], vertices.Count, normalCount);
+                allResolved &= (uint)face[i].Vertex < (uint)vertices.Count;
             }
 
             if (allResolved && TryAddConcaveFace(face, vertices, indices)) return;
@@ -170,33 +193,33 @@ public static class ObjSceneReader
         }
 
         // The triangle and large-face paths need no face buffer.
-        int first = ParseVertex(parts[1], vertices.Count);
-        int previous = ParseVertex(parts[2], vertices.Count);
+        var first = ParseCorner(parts[1], vertices.Count, normalCount);
+        var previous = ParseCorner(parts[2], vertices.Count, normalCount);
         for (int i = 3; i < parts.Length; i++)
         {
-            int current = ParseVertex(parts[i], vertices.Count);
+            var current = ParseCorner(parts[i], vertices.Count, normalCount);
             AddTriangle(first, previous, current, indices);
             previous = current;
         }
     }
 
-    private static void AddTriangle(int first, int second, int third, List<int> indices)
+    private static void AddTriangle(ObjCorner first, ObjCorner second, ObjCorner third, List<ObjCorner> indices)
     {
-        if (first < 0 || second < 0 || third < 0) return;
+        if (first.Vertex < 0 || second.Vertex < 0 || third.Vertex < 0) return;
         indices.Add(first);
         indices.Add(second);
         indices.Add(third);
     }
 
-    private static bool TryAddConcaveFace(ReadOnlySpan<int> face, List<Vector3d> vertices, List<int> indices)
+    private static bool TryAddConcaveFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, List<ObjCorner> indices)
     {
         int count = face.Length;
         // Sum the signed area vectors locally, then drop the dominant normal axis.
         // The original 3D positions and the face's authored order are used for output.
-        var origin = vertices[face[0]];
+        var origin = vertices[face[0].Vertex];
         var normal = Vector3d.Zero;
         for (int i = 1; i < count - 1; i++)
-            normal += Vector3d.Cross(vertices[face[i]] - origin, vertices[face[i + 1]] - origin);
+            normal += Vector3d.Cross(vertices[face[i].Vertex] - origin, vertices[face[i + 1].Vertex] - origin);
 
         double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
         double dominant = Math.Max(nx, Math.Max(ny, nz));
@@ -207,7 +230,7 @@ public static class ObjSceneReader
         Span<(double X, double Y)> points = stackalloc (double, double)[count];
         for (int i = 0; i < count; i++)
         {
-            var v = vertices[face[i]] - origin;
+            var v = vertices[face[i].Vertex] - origin;
             points[i] = axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
         }
 
@@ -219,7 +242,7 @@ public static class ObjSceneReader
         // Buffer the result: a face that cannot be clipped still follows the original fallback,
         // without leaving partial triangles in the mesh.
         Span<int> ring = stackalloc int[count];
-        Span<int> triangles = stackalloc int[(count - 2) * 3];
+        Span<ObjCorner> triangles = stackalloc ObjCorner[(count - 2) * 3];
         for (int i = 0; i < count; i++) ring[i] = i;
         int written = 0;
         for (int remaining = count; remaining > 3; remaining--)
@@ -265,7 +288,7 @@ public static class ObjSceneReader
         triangles[written++] = face[ring[0]];
         triangles[written++] = face[ring[1]];
         triangles[written] = face[ring[2]];
-        foreach (int index in triangles) indices.Add(index);
+        foreach (var index in triangles) indices.Add(index);
         return true;
     }
 
@@ -302,14 +325,29 @@ public static class ObjSceneReader
         return comment < 0 ? line : line[..comment];
     }
 
-    private static int ParseVertex(string token, int totalVerts)
+    private static ObjCorner ParseCorner(string token, int vertexCount, int normalCount)
+    {
+        var span = token.AsSpan();
+        int slash = span.IndexOf('/');
+        if (slash < 0) return new(ParseIndex(span, vertexCount), -1);
+        var fields = span[(slash + 1)..];
+        int second = fields.IndexOf('/');
+        int normal = second < 0 ? -1 : ParseIndex(fields[(second + 1)..], normalCount);
+        return new(ParseIndex(span[..slash], vertexCount), normal);
+    }
+
+    private static int ParseVertex(string token, int vertexCount)
     {
         int slash = token.IndexOf('/');
-        string numStr = slash >= 0 ? token.Substring(0, slash) : token;
-        if (int.TryParse(numStr, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
+        return ParseIndex(slash < 0 ? token.AsSpan() : token.AsSpan(0, slash), vertexCount);
+    }
+
+    private static int ParseIndex(ReadOnlySpan<char> value, int total)
+    {
+        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx))
         {
             if (idx > 0) return idx - 1; // 1-based
-            if (idx < 0) return totalVerts + idx; // negative relative
+            if (idx < 0) return total + idx; // negative relative
         }
         return -1;
     }
