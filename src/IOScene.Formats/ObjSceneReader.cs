@@ -10,6 +10,9 @@ namespace IOScene.Formats;
 /// </summary>
 public static class ObjSceneReader
 {
+    // Keep the cost of the ear search bounded per face. Large faces keep the linear fan path.
+    private const int MaxEarClippingVertices = 256;
+
     /// <summary>Reads an OBJ file and takes its coordinates as metres with Z up.</summary>
     /// <param name="filePath">Path to the file.</param>
     public static SceneDocument Load(string filePath)
@@ -64,23 +67,7 @@ public static class ObjSceneReader
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4)
-                {
-                    // Triangle or fan triangulation
-                    int v0 = ParseVertex(parts[1], vertices.Count);
-                    int v1 = ParseVertex(parts[2], vertices.Count);
-
-                    for (int i = 3; i < parts.Length; i++)
-                    {
-                        int v2 = ParseVertex(parts[i], vertices.Count);
-                        if (v0 >= 0 && v1 >= 0 && v2 >= 0)
-                        {
-                            meshIndices.Add(v0);
-                            meshIndices.Add(v1);
-                            meshIndices.Add(v2);
-                        }
-                        v1 = v2;
-                    }
-                }
+                    AddFace(parts, vertices, meshIndices);
             }
             else if (IsGeometryRecord(span, 'l'))
             {
@@ -161,6 +148,129 @@ public static class ObjSceneReader
             primitiveIndices.Clear();
         }
     }
+
+    private static void AddFace(string[] parts, List<Vector3d> vertices, List<int> indices)
+    {
+        int count = parts.Length - 1;
+        if (count is > 3 and <= MaxEarClippingVertices)
+        {
+            Span<int> face = stackalloc int[count];
+            bool allResolved = true;
+            for (int i = 0; i < count; i++)
+            {
+                face[i] = ParseVertex(parts[i + 1], vertices.Count);
+                allResolved &= (uint)face[i] < (uint)vertices.Count;
+            }
+
+            if (allResolved && TryAddConcaveFace(face, vertices, indices)) return;
+
+            for (int i = 2; i < count; i++)
+                AddTriangle(face[0], face[i - 1], face[i], indices);
+            return;
+        }
+
+        // The triangle and large-face paths need no face buffer.
+        int first = ParseVertex(parts[1], vertices.Count);
+        int previous = ParseVertex(parts[2], vertices.Count);
+        for (int i = 3; i < parts.Length; i++)
+        {
+            int current = ParseVertex(parts[i], vertices.Count);
+            AddTriangle(first, previous, current, indices);
+            previous = current;
+        }
+    }
+
+    private static void AddTriangle(int first, int second, int third, List<int> indices)
+    {
+        if (first < 0 || second < 0 || third < 0) return;
+        indices.Add(first);
+        indices.Add(second);
+        indices.Add(third);
+    }
+
+    private static bool TryAddConcaveFace(ReadOnlySpan<int> face, List<Vector3d> vertices, List<int> indices)
+    {
+        int count = face.Length;
+        // Sum the signed area vectors locally, then drop the dominant normal axis.
+        // The original 3D positions and the face's authored order are used for output.
+        var origin = vertices[face[0]];
+        var normal = Vector3d.Zero;
+        for (int i = 1; i < count - 1; i++)
+            normal += Vector3d.Cross(vertices[face[i]] - origin, vertices[face[i + 1]] - origin);
+
+        double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
+        double dominant = Math.Max(nx, Math.Max(ny, nz));
+        if (dominant == 0 || !double.IsFinite(dominant)) return false;
+        int axis = nx == dominant ? 0 : ny == dominant ? 1 : 2;
+        double winding = Math.Sign(axis == 0 ? normal.X : axis == 1 ? normal.Y : normal.Z);
+
+        Span<(double X, double Y)> points = stackalloc (double, double)[count];
+        for (int i = 0; i < count; i++)
+        {
+            var v = vertices[face[i]] - origin;
+            points[i] = axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
+        }
+
+        bool concave = false;
+        for (int i = 0; i < count; i++)
+            concave |= winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]) < 0;
+        if (!concave) return false;
+
+        // Buffer the result: a face that cannot be clipped still follows the original fallback,
+        // without leaving partial triangles in the mesh.
+        Span<int> ring = stackalloc int[count];
+        Span<int> triangles = stackalloc int[(count - 2) * 3];
+        for (int i = 0; i < count; i++) ring[i] = i;
+        int written = 0;
+        for (int remaining = count; remaining > 3; remaining--)
+        {
+            int ear = -1;
+            for (int i = 0; i < remaining; i++)
+            {
+                int prev = ring[(i + remaining - 1) % remaining];
+                int current = ring[i];
+                int next = ring[(i + 1) % remaining];
+                var (a, b, c) = (points[prev], points[current], points[next]);
+                if (!(winding * Orient(a, b, c) > 0)) continue;
+
+                bool blocked = false;
+                for (int j = 0; j < remaining; j++)
+                {
+                    int other = ring[j];
+                    if (other == prev || other == current || other == next) continue;
+                    var p = points[other];
+                    // A corner on the new diagonal blocks the ear too.
+                    if (winding * Orient(a, b, p) >= 0 &&
+                        winding * Orient(b, c, p) >= 0 &&
+                        winding * Orient(c, a, p) >= 0)
+                    {
+                        blocked = true;
+                        break;
+                    }
+                }
+
+                if (blocked) continue;
+                triangles[written++] = face[prev];
+                triangles[written++] = face[current];
+                triangles[written++] = face[next];
+                ear = i;
+                break;
+            }
+
+            if (ear < 0) return false;
+            ring[(ear + 1)..remaining].CopyTo(ring[ear..]);
+        }
+
+        if (!(winding * Orient(points[ring[0]], points[ring[1]], points[ring[2]]) > 0)) return false;
+        triangles[written++] = face[ring[0]];
+        triangles[written++] = face[ring[1]];
+        triangles[written] = face[ring[2]];
+        foreach (int index in triangles) indices.Add(index);
+        return true;
+    }
+
+    private static double Orient((double X, double Y) a, (double X, double Y) b, (double X, double Y) c) =>
+        (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
 
     private static bool IsGeometryRecord(ReadOnlySpan<char> span, char keyword) =>
         span.Length >= 2 && span[0] == keyword &&
