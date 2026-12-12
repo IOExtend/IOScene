@@ -26,10 +26,11 @@ ObjSceneWriter.Save(scene, "model.obj");
 `GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours.
 It flattens the node placements into one model and imports triangle, line and point primitives. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
-by object or group, with separate geometry for each topology. Vertex, face, line and point records may use OBJ line continuations.
+by object or group, with separate geometry for each topology. Vertex, normal, face, line and point records may use OBJ line continuations.
 Concave faces with a simple planar boundary and up to 256 vertices are triangulated without filling their
 indentations. Convex faces, larger faces and faces the importer cannot subdivide retain fan triangulation.
-The reader ignores inline comments on those records before checking for continuations.
+The reader ignores inline comments on those records before checking for continuations. It preserves per-corner normal
+directions when every triangle corner in the group has a finite, nonzero normal. An unfinished normal record is unusable.
 It assumes metres with Z up and ignores MTL libraries.
 
 `ObjSceneWriter` bakes placed vertices into OBJ with Z up and writes triangle faces, line segments and points.
