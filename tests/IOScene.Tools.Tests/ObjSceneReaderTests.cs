@@ -29,6 +29,63 @@ public class ObjSceneReaderTests
         Assert.Equal(Vector3d.UnitX, scene.Geometries[1].Vertices[0]);
     }
 
+    [Fact]
+    public void Load_PreservesAuthoredNormalsAtSharedPositionsAndThroughTriangulation()
+    {
+        const string obj = """
+            v 0 0 0
+            v 2 0 0
+            v 2 2 0
+            v 1 1 0
+            v 0 2 0
+            v 0 0 2
+            vt 0 0
+            vn 0 0 1
+            vn 0 1 \
+            0
+            f 1//1 2//1 3//1 4//1 5//1
+            f 1/1/-1 6/1/-1 2/1/-1
+            l 1 6
+            p 2
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var mesh = Assert.Single(scene.Geometries, g => g.Topology == SceneTopology.Triangles);
+        Assert.Equal(8, mesh.Vertices.Count);
+        Assert.Equal(12, mesh.Indices.Count);
+        Assert.NotNull(mesh.Normals);
+        Assert.All(mesh.Indices.Take(9), i => Assert.Equal(Vector3d.UnitZ, mesh.Normals[i]));
+        Assert.All(mesh.Indices.Skip(9), i => Assert.Equal(Vector3d.UnitY, mesh.Normals[i]));
+        Assert.Equal(2, mesh.Vertices.Count(v => v == Vector3d.Zero));
+        Assert.Equal(2, mesh.Vertices.Count(v => v == new Vector3d(2, 0, 0)));
+        Assert.All(scene.Geometries.Where(g => g.Topology != SceneTopology.Triangles), g => Assert.Null(g.Normals));
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("1//2")]
+    [InlineData("1//3")]
+    public void Load_IncompleteOrUnusableNormalsKeepTheUnsplitMesh(string corner)
+    {
+        string obj = $"""
+            v 0 0 0
+            v 2 0 0
+            v 0 2 0
+            v 0 0 2
+            vn 0 0 1
+            vn 0 0 0
+            f 1//1 2//1 3//1
+            f {corner} 4//1 2//1
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+
+        Assert.Null(mesh.Normals);
+        Assert.Equal(4, mesh.Vertices.Count);
+        Assert.Equal([0, 1, 2, 0, 3, 1], mesh.Indices);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
