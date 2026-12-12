@@ -29,6 +29,45 @@ public class ObjSceneReaderTests
         Assert.Equal(Vector3d.UnitX, scene.Geometries[1].Vertices[0]);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_TriangulatesConcaveFaceWithoutFillingTheNotch(bool reverse)
+    {
+        // The 4 x 4 outline has a 2 x 3 notch. The plane is tilted and offset.
+        const string vertices = """
+            v 10 20 30
+            v 10 24 30
+            v 14 24 38
+            v 14 23 38
+            v 11 23 32
+            v 11 21 32
+            v 14 21 38
+            v 14 20 38
+            """;
+        string face = reverse ? "f -1 -2 -3 -4 -5 -6 -7 -8" : "f 1 2 3 4 5 6 7 8";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(vertices + "\n" + face));
+
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        var geometry = Assert.Single(scene.Geometries);
+        Assert.Equal(8, geometry.Vertices.Count);
+        Assert.Equal(18, geometry.Indices.Count);
+        double area = 0;
+        var normal = new Vector3d(2, 0, -1);
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            var a = geometry.Vertices[geometry.Indices[i]];
+            var b = geometry.Vertices[geometry.Indices[i + 1]];
+            var c = geometry.Vertices[geometry.Indices[i + 2]];
+            double signedArea = Vector3d.Dot(Vector3d.Cross(b - a, c - a), normal) / 10;
+            Assert.True(reverse ? signedArea < 0 : signedArea > 0);
+            area += Math.Abs(signedArea);
+        }
+        Assert.Equal(10, area, 12);
+    }
+
     [Fact]
     public void Load_PreservesMixedPrimitivesAndCompactsEachTopology()
     {
