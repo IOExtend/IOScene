@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -134,7 +135,9 @@ public static class GlbSceneReader
                     {
                         // glTF's factor is linear; a scene colour has sRGB channels and a straight linear alpha.
                         var arr = bcf.EnumerateArray().ToArray();
-                        mat.Color = new RgbaColor(Srgb(arr[0].GetDouble()), Srgb(arr[1].GetDouble()), Srgb(arr[2].GetDouble()), Byte(arr[3].GetDouble()));
+                        byte alpha = pbr.TryGetProperty("baseColorTexture", out _) && IsOpaque(matEl)
+                            ? byte.MaxValue : Byte(arr[3].GetDouble());
+                        mat.Color = new RgbaColor(Srgb(arr[0].GetDouble()), Srgb(arr[1].GetDouble()), Srgb(arr[2].GetDouble()), alpha);
                     }
                 }
                 materials.Add(mat);
@@ -417,13 +420,17 @@ public static class GlbSceneReader
     private static void ImportBaseColorTextures(SceneDocument doc, JsonElement root,
         JsonElement[] materials, JsonElement[] views, byte[] data)
     {
-        if (materials.Length == 0 || !root.TryGetProperty("textures", out var texturesEl) ||
-            !root.TryGetProperty("images", out var imagesEl)) return;
+        if (materials.Length == 0 ||
+            !root.TryGetProperty("textures", out var texturesEl) || texturesEl.ValueKind != JsonValueKind.Array ||
+            !root.TryGetProperty("images", out var imagesEl) || imagesEl.ValueKind != JsonValueKind.Array) return;
 
         var textures = texturesEl.EnumerateArray().ToArray();
         var images = imagesEl.EnumerateArray().ToArray();
-        var samplers = root.TryGetProperty("samplers", out var samplersEl) ? samplersEl.EnumerateArray().ToArray() : [];
-        var imageIds = new Dictionary<int, int?>();
+        var samplers = root.TryGetProperty("samplers", out var samplersEl) && samplersEl.ValueKind == JsonValueKind.Array
+            ? samplersEl.EnumerateArray().ToArray() : [];
+        var embeddedImages = new Dictionary<int, SceneTexture?>();
+        var opaqueImages = new Dictionary<SceneTexture, SceneTexture?>();
+        var addedTextures = new HashSet<SceneTexture>();
         var resolvedMaterials = new HashSet<int>();
 
         foreach (var instance in doc.Instances)
@@ -431,33 +438,48 @@ public static class GlbSceneReader
             if (instance.MaterialId is not int mid || doc.Geometries[instance.GeometryId].UVs is null ||
                 !resolvedMaterials.Add(mid)) continue;
             if (!materials[mid].TryGetProperty("pbrMetallicRoughness", out var pbr) ||
-                !pbr.TryGetProperty("baseColorTexture", out var info) ||
-                info.TryGetProperty("extensions", out _) ||
-                (info.TryGetProperty("texCoord", out var coord) && coord.GetInt32() != 0) ||
-                !TryGetEntry(info, "index", textures, out var texture) ||
-                !TryGetEntry(texture, "source", images, out var image) ||
-                (texture.TryGetProperty("sampler", out _) &&
-                    (!TryGetEntry(texture, "sampler", samplers, out var sampler) || !UsesRepeat(sampler))))
+                !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
+                (info.TryGetProperty("extensions", out var extensions) && extensions.ValueKind == JsonValueKind.Object &&
+                    extensions.TryGetProperty("KHR_texture_transform", out _)) ||
+                (info.TryGetProperty("texCoord", out var coord) && (!TryGetTextureInt(coord, out int channel) || channel != 0)) ||
+                !TryGetIndex(info, "index", textures.Length, out int textureIndex))
                 continue;
 
-            int imageIndex = texture.GetProperty("source").GetInt32();
-            if (!imageIds.TryGetValue(imageIndex, out int? textureId))
+            var texture = textures[textureIndex];
+            if (!TryGetIndex(texture, "source", images.Length, out int imageIndex) ||
+                (texture.TryGetProperty("sampler", out _) &&
+                    (!TryGetIndex(texture, "sampler", samplers.Length, out int samplerIndex) || !UsesRepeat(samplers[samplerIndex]))))
+                continue;
+
+            if (!embeddedImages.TryGetValue(imageIndex, out var sceneTexture))
             {
-                var sceneTexture = ReadEmbeddedTexture(image, views, data);
-                if (sceneTexture is not null)
+                sceneTexture = ReadEmbeddedTexture(images[imageIndex], views, data);
+                embeddedImages.Add(imageIndex, sceneTexture);
+            }
+
+            if (sceneTexture?.MimeType == "image/png" && IsOpaque(materials[mid]))
+            {
+                if (!opaqueImages.TryGetValue(sceneTexture, out var opaqueTexture))
                 {
-                    sceneTexture.Id = doc.Textures.Count;
-                    doc.Textures.Add(sceneTexture);
-                    textureId = sceneTexture.Id;
+                    byte[]? opaqueData = PngOpacity.MakeOpaque(sceneTexture.Data);
+                    opaqueTexture = opaqueData is null
+                        ? null
+                        : ReferenceEquals(opaqueData, sceneTexture.Data) ? sceneTexture
+                            : new SceneTexture { MimeType = sceneTexture.MimeType, Data = opaqueData };
+                    opaqueImages.Add(sceneTexture, opaqueTexture);
                 }
-                imageIds.Add(imageIndex, textureId);
+                sceneTexture = opaqueTexture;
             }
-            if (textureId is int)
+            if (sceneTexture is null) continue;
+
+            if (addedTextures.Add(sceneTexture))
             {
-                doc.Materials[mid].TextureId = textureId;
-                if (!pbr.TryGetProperty("baseColorFactor", out _))
-                    doc.Materials[mid].Color = RgbaColor.White;
+                sceneTexture.Id = doc.Textures.Count;
+                doc.Textures.Add(sceneTexture);
             }
+            doc.Materials[mid].TextureId = sceneTexture.Id;
+            if (!pbr.TryGetProperty("baseColorFactor", out _))
+                doc.Materials[mid].Color = RgbaColor.White;
         }
 
         // The same source material can also be used by a primitive with no representable UV0.
@@ -485,29 +507,81 @@ public static class GlbSceneReader
         }
     }
 
-    private static bool UsesRepeat(JsonElement sampler) =>
-        (!sampler.TryGetProperty("wrapS", out var wrapS) || wrapS.GetInt32() == 10497) &&
-        (!sampler.TryGetProperty("wrapT", out var wrapT) || wrapT.GetInt32() == 10497);
+    private static bool IsOpaque(JsonElement material) =>
+        !material.TryGetProperty("alphaMode", out var alpha) ||
+        (alpha.ValueKind == JsonValueKind.String && alpha.ValueEquals("OPAQUE"));
 
-    private static bool TryGetEntry(JsonElement owner, string property, JsonElement[] entries, out JsonElement entry)
+    private static bool UsesRepeat(JsonElement sampler) =>
+        sampler.ValueKind == JsonValueKind.Object &&
+        (!sampler.TryGetProperty("wrapS", out var wrapS) || (TryGetTextureInt(wrapS, out int s) && s == 10497)) &&
+        (!sampler.TryGetProperty("wrapT", out var wrapT) || (TryGetTextureInt(wrapT, out int t) && t == 10497));
+
+    private static bool TryGetIndex(JsonElement owner, string property, int count, out int index)
     {
-        entry = default;
-        if (!owner.TryGetProperty(property, out var token) || token.ValueKind != JsonValueKind.Number ||
-            !token.TryGetInt32(out int index) || (uint)index >= entries.Length) return false;
-        entry = entries[index];
-        return true;
+        index = 0;
+        return owner.ValueKind == JsonValueKind.Object && owner.TryGetProperty(property, out var token) &&
+            TryGetTextureInt(token, out index) && (uint)index < count;
+    }
+
+    private static bool TryGetTextureInt(JsonElement token, out int value)
+    {
+        value = 0;
+        if (token.ValueKind != JsonValueKind.Number) return false;
+        if (token.TryGetInt32(out value)) return true;
+
+        // glTF integers may use fractions of zero and exponent notation. Work with decimal digits
+        // so values very close to an integer cannot round into a valid texture index or byte range.
+        var raw = token.GetRawText().AsSpan();
+        bool negative = raw[0] == '-';
+        if (negative) raw = raw[1..];
+        int exponentIndex = raw.IndexOfAny('e', 'E');
+        var mantissa = exponentIndex < 0 ? raw : raw[..exponentIndex];
+        int point = mantissa.IndexOf('.');
+        int fractionalDigits = point < 0 ? 0 : mantissa.Length - point - 1;
+        var digits = point < 0 ? mantissa : string.Concat(mantissa[..point], mantissa[(point + 1)..]).AsSpan();
+        digits = digits.TrimStart('0');
+        if (digits.IsEmpty) return true;
+
+        int exponent = 0;
+        if (exponentIndex >= 0 && !int.TryParse(raw[(exponentIndex + 1)..], NumberStyles.AllowLeadingSign,
+            CultureInfo.InvariantCulture, out exponent))
+            return false;
+
+        long zeros = (long)exponent - fractionalDigits;
+        if (zeros < 0)
+        {
+            if (-zeros >= digits.Length || digits[^((int)-zeros)..].IndexOfAnyExcept('0') >= 0) return false;
+            digits = digits[..^((int)-zeros)];
+            zeros = 0;
+        }
+        if (digits.Length + zeros > 10) return false;
+
+        Span<char> integer = stackalloc char[11];
+        integer[0] = '-';
+        int start = negative ? 1 : 0;
+        int length = start + digits.Length + (int)zeros;
+        digits.CopyTo(integer[start..]);
+        integer[(start + digits.Length)..length].Fill('0');
+        return int.TryParse(integer[..length], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
     }
 
     private static SceneTexture? ReadEmbeddedTexture(JsonElement image, JsonElement[] views, byte[] data)
     {
-        if (image.TryGetProperty("uri", out _) ||
-            !TryGetEntry(image, "bufferView", views, out var view) ||
-            view.GetProperty("buffer").GetInt32() != 0 ||
-            !image.TryGetProperty("mimeType", out var mime) || mime.GetString() is not ("image/png" or "image/jpeg"))
+        if (image.ValueKind != JsonValueKind.Object || image.TryGetProperty("uri", out _) ||
+            !TryGetIndex(image, "bufferView", views.Length, out int viewIndex) ||
+            !image.TryGetProperty("mimeType", out var mime) || mime.ValueKind != JsonValueKind.String ||
+            mime.GetString() is not ("image/png" or "image/jpeg"))
             return null;
-        int offset = view.TryGetProperty("byteOffset", out var start) ? start.GetInt32() : 0;
-        int length = view.GetProperty("byteLength").GetInt32();
-        if (offset < 0 || length <= 0 || (long)offset + length > data.Length) return null;
+
+        var view = views[viewIndex];
+        int offset = 0;
+        if (view.ValueKind != JsonValueKind.Object ||
+            !view.TryGetProperty("buffer", out var buffer) || !TryGetTextureInt(buffer, out int bufferIndex) || bufferIndex != 0 ||
+            (view.TryGetProperty("byteOffset", out var start) && !TryGetTextureInt(start, out offset)) ||
+            !view.TryGetProperty("byteLength", out var size) || !TryGetTextureInt(size, out int length) ||
+            offset < 0 || length <= 0 || (long)offset + length > data.Length)
+            return null;
+
         return new SceneTexture { MimeType = mime.GetString()!, Data = data.AsSpan(offset, length).ToArray() };
     }
 
