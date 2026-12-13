@@ -24,6 +24,9 @@ ObjSceneWriter.Save(scene, "model.obj");
 ```
 
 `GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours.
+It also imports the non-sparse `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
+implicit zeros when no buffer view is given. It converts the vertical origin to IOScene's bottom origin.
+Image textures and additional coordinate sets are not imported.
 It flattens the node placements into one model and imports triangle, line and point primitives. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line and point records may use OBJ line continuations.

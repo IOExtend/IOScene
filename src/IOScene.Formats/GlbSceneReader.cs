@@ -7,7 +7,8 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports standard glTF 2.0 Binary (.glb) files into a scene with one model: one geometry per
 /// mesh primitive, one element per node that draws a mesh, and one instance per primitive of that node, with the
-/// node's world transform converted from glTF's Y-up to the scene's Z-up.
+/// node's world transform converted from glTF's Y-up to the scene's Z-up. The first dense texture coordinate
+/// set is converted from glTF's top origin to the scene's bottom origin.
 /// </summary>
 public static class GlbSceneReader
 {
@@ -193,6 +194,10 @@ public static class GlbSceneReader
                             normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
                         }
 
+                        List<Vector2d>? uvs = attrs.TryGetProperty("TEXCOORD_0", out var uvAccIdx)
+                            ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
+                            : null;
+
                         int mode = prim.TryGetProperty("mode", out var modeProperty) ? modeProperty.GetInt32() : 4;
                         SceneTopology topology = mode switch
                         {
@@ -213,7 +218,8 @@ public static class GlbSceneReader
                             Topology = topology,
                             Vertices = positions,
                             Indices = indices,
-                            Normals = normals
+                            Normals = normals,
+                            UVs = uvs
                         });
                     }
 
@@ -359,6 +365,50 @@ public static class GlbSceneReader
             vertices.Add(point);
         }
         return vertices;
+    }
+
+    private static List<Vector2d>? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
+        int positionCount)
+    {
+        if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB texture coordinate accessor is missing.");
+        var accessor = accessors[index];
+        // Unsupported optional UV representations did not prevent geometry import before.
+        if (accessor.TryGetProperty("sparse", out _) || accessor.GetProperty("type").GetString() != "VEC2") return null;
+
+        bool normalized = accessor.TryGetProperty("normalized", out var norm) && norm.GetBoolean();
+        int size = accessor.GetProperty("componentType").GetInt32() switch
+        {
+            5126 when !normalized => 4,
+            5121 when normalized => 1,
+            5123 when normalized => 2,
+            _ => 0,
+        };
+        if (size == 0) return null;
+
+        int count = accessor.GetProperty("count").GetInt32();
+        if (count != positionCount)
+            throw new InvalidDataException("GLB texture coordinate and position counts differ.");
+        if (!accessor.TryGetProperty("bufferView", out _))
+            return Enumerable.Repeat(new Vector2d(0, 1), count).ToList();
+
+        var (offset, _, stride) = GetRange(accessor, views, data.Length, size * 2);
+        var uvs = new List<Vector2d>(count);
+        for (int i = 0; i < count; i++, offset += stride)
+        {
+            var bytes = data.AsSpan(offset, size * 2);
+            double u = ReadComponent(bytes, size), v = ReadComponent(bytes[size..], size);
+            if (!double.IsFinite(u) || !double.IsFinite(v))
+                throw new InvalidDataException("A GLB texture coordinate is outside the finite range.");
+            uvs.Add(new Vector2d(u, 1 - v));
+        }
+        return uvs;
+
+        static double ReadComponent(ReadOnlySpan<byte> bytes, int size) => size switch
+        {
+            1 => bytes[0] / 255.0,
+            2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes) / 65535.0,
+            _ => BinaryPrimitives.ReadSingleLittleEndian(bytes),
+        };
     }
 
     private static List<int> ReadIndicesAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data)
