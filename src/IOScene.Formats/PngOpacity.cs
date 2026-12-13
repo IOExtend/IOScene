@@ -12,11 +12,15 @@ internal static class PngOpacity
     private const uint End = 0x49454e44; // IEND
     private const int ChunkOverhead = 12;
     private const int HeaderLength = 13;
-    // Bound the decompression needed to import an opaque texture.
+    // Bound the decompression needed to check or normalize a texture.
     private const int MaxPixelBytes = 256 * 1024 * 1024;
     private static readonly uint[] CrcTable = CreateCrcTable();
 
-    public static byte[]? MakeOpaque(byte[] png)
+    public static byte[]? MakeOpaque(byte[] png) => CheckOrMakeOpaque(png, rewrite: true);
+
+    public static bool IsOpaque(byte[] png) => CheckOrMakeOpaque(png, rewrite: false) is not null;
+
+    private static byte[]? CheckOrMakeOpaque(byte[] png, bool rewrite)
     {
         if (!png.AsSpan().StartsWith(Signature) || png.Length < 8 + ChunkOverhead + HeaderLength ||
             BinaryPrimitives.ReadUInt32BigEndian(png.AsSpan(8)) != HeaderLength ||
@@ -45,14 +49,15 @@ internal static class PngOpacity
             }
             else if (type == Transparency)
             {
-                if (hasAlpha || transparencyStart >= 0 || dataStart >= 0) return null;
+                if (!rewrite || hasAlpha || transparencyStart >= 0 || dataStart >= 0) return null;
                 transparencyStart = start;
                 transparencySize = next - start;
             }
             else if (type == End)
             {
                 if (length != 0 || dataStart < 0 || next != png.Length) return null;
-                if (compressed is not null) return SetAlphaSamples(png, colorType, compressed, dataStart, dataEnd);
+                if (compressed is not null)
+                    return CheckAlphaSamples(png, colorType, compressed, dataStart, dataEnd, rewrite);
                 if (transparencyStart < 0) return png;
 
                 var opaque = new byte[png.Length - transparencySize];
@@ -65,7 +70,8 @@ internal static class PngOpacity
         return null;
     }
 
-    private static byte[]? SetAlphaSamples(byte[] png, int colorType, MemoryStream compressed, int dataStart, int dataEnd)
+    private static byte[]? CheckAlphaSamples(byte[] png, int colorType, MemoryStream compressed,
+        int dataStart, int dataEnd, bool rewrite)
     {
         int width = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16));
         int height = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20));
@@ -79,7 +85,7 @@ internal static class PngOpacity
 
         compressed.Position = 0;
         using var decoded = new ZLibStream(compressed, CompressionMode.Decompress);
-        using var updated = new MemoryStream();
+        using var updated = rewrite ? new MemoryStream() : null;
         var rowBuffer = new byte[1 + width * pixelBytes];
         bool changed = false;
         // Adam7 pass starts and steps in (X, Y) order. The filter resets at each pass.
@@ -88,7 +94,8 @@ internal static class PngOpacity
             : [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
         try
         {
-            using (var encoded = new ZLibStream(updated, CompressionLevel.Fastest, leaveOpen: true))
+            using (var encoded = updated is null ? null :
+                new ZLibStream(updated, CompressionLevel.Fastest, leaveOpen: true))
             {
                 foreach (var (x, y, stepX, stepY) in passes)
                 {
@@ -104,8 +111,8 @@ internal static class PngOpacity
                         int left = 0;
                         for (int i = pixelBytes - sampleBytes + 1; i < row.Length; i += pixelBytes)
                         {
-                            // PNG predicts each channel independently. Preserve the filtered color bytes
-                            // and encode maximum alpha using the new, already-opaque neighbours.
+                            // PNG predicts each channel independently. Using opaque neighbours lets
+                            // us check or replace alpha without decoding the filtered color bytes.
                             int prediction = filter switch
                             {
                                 1 => left,
@@ -117,12 +124,14 @@ internal static class PngOpacity
                             byte alpha = (byte)(255 - prediction);
                             for (int b = 0; b < sampleBytes; b++)
                             {
-                                changed |= row[i + b] != alpha;
+                                if (row[i + b] == alpha) continue;
+                                if (!rewrite) return null;
+                                changed = true;
                                 row[i + b] = alpha;
                             }
                             left = 255;
                         }
-                        encoded.Write(row);
+                        encoded?.Write(row);
                     }
                 }
                 if (decoded.ReadByte() != -1) return null;
@@ -134,7 +143,7 @@ internal static class PngOpacity
             return null;
         }
 
-        if (!changed) return png;
+        if (updated is null || !changed) return png;
         int length = checked((int)updated.Length);
         var output = new byte[checked(dataStart + ChunkOverhead + length + (png.Length - dataEnd))];
         png.AsSpan(0, dataStart).CopyTo(output);

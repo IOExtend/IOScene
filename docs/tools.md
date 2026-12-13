@@ -51,6 +51,8 @@ The writer emits [glTF 2.0 binary](https://registry.khronos.org/glTF/specs/2.0/g
 indexed and non-indexed triangles, lines and points, shared mesh buffers, and placements with rotation, translation,
 scale or reflection. The scene root rotates the metre-based geometry from Z up to glTF Y up. Materials carry
 linear base colours, opacity and PBR factors. PNG and JPEG textures are embedded with their UV repeat scales.
+The writer uses glTF's default opaque mode for fully opaque materials and uses blending when the tint is
+translucent or a PNG texture may contain transparency.
 
 The output contains geometry, transforms, appearance, element names, source ids and IFC GlobalIds.
 The IOScene file is the source for property sets, schedules, saved viewpoints and clash results. The writer rejects

@@ -147,6 +147,8 @@ public class GlbTextureImportTests
         using var output = new MemoryStream();
         GlbSceneWriter.Write(scene, output);
         output.Position = 0;
+        Assert.Equal("OPAQUE", ReadAlphaMode(output, 0));
+        Assert.Equal("BLEND", ReadAlphaMode(output, 1));
         AssertOpaqueAndBlendedTextures(GlbSceneReader.Load(output), png);
     }
 
@@ -183,6 +185,11 @@ public class GlbTextureImportTests
         var texture = Assert.Single(scene.Textures);
         Assert.All(scene.Materials, m => Assert.Equal(texture.Id, m.TextureId));
         Assert.Equal(expectedRows, InflatePng(texture.Data));
+
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        Assert.Equal("OPAQUE", ReadAlphaMode(output, 0));
+        Assert.Equal("OPAQUE", ReadAlphaMode(output, 1));
     }
 
     [Fact]
@@ -198,6 +205,11 @@ public class GlbTextureImportTests
         var scene = GlbSceneReader.Load(input);
         Assert.Equal(Convert.FromBase64String(opaque), scene.Textures[0].Data);
         Assert.Equal(Convert.FromBase64String(indexed), scene.Textures[1].Data);
+
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        Assert.Equal("OPAQUE", ReadAlphaMode(output, 0));
+        Assert.Equal("BLEND", ReadAlphaMode(output, 1));
     }
 
     [Fact]
@@ -282,6 +294,25 @@ public class GlbTextureImportTests
             Assert.Empty(scene.Textures);
             Assert.All(scene.Materials, m => Assert.Null(m.TextureId));
         }
+    }
+
+    [Theory]
+    [InlineData(Png, "OPAQUE")]
+    [InlineData(TransparentPng, "BLEND")]
+    public void Write_SelectsAlphaModeFromTextureWhenTintIsOpaque(string encoded, string expectedMode)
+    {
+        byte[] glb = CreateSource("image/png", Convert.FromBase64String(encoded));
+        using var output = new MemoryStream(glb);
+        Assert.Equal(expectedMode, ReadAlphaMode(output, 0));
+        Assert.Equal(expectedMode, ReadAlphaMode(output, 1));
+    }
+
+    private static string ReadAlphaMode(MemoryStream glb, int index)
+    {
+        byte[] data = glb.ToArray();
+        int length = BinaryPrimitives.ReadInt32LittleEndian(data.AsSpan(12, 4));
+        var material = JsonNode.Parse(data.AsSpan(20, length))!["materials"]![index]!;
+        return material["alphaMode"]?.GetValue<string>() ?? "OPAQUE";
     }
 
     private static byte[] InflatePng(byte[] png)
