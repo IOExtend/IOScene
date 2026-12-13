@@ -195,7 +195,7 @@ public static class GlbSceneReader
                         }
 
                         List<Vector2d>? uvs = attrs.TryGetProperty("TEXCOORD_0", out var uvAccIdx)
-                            ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer)
+                            ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
                             : null;
 
                         int mode = prim.TryGetProperty("mode", out var modeProperty) ? modeProperty.GetInt32() : 4;
@@ -211,8 +211,6 @@ public static class GlbSceneReader
                             throw new InvalidDataException("GLB primitive indices are invalid.");
                         if (normals is not null && normals.Count != positions.Count)
                             throw new InvalidDataException("GLB normal and position counts differ.");
-                        if (uvs is not null && uvs.Count != positions.Count)
-                            throw new InvalidDataException("GLB texture coordinate and position counts differ.");
                         geometryId = doc.Geometries.Count;
                         doc.Geometries.Add(new SceneGeometry
                         {
@@ -369,13 +367,13 @@ public static class GlbSceneReader
         return vertices;
     }
 
-    private static List<Vector2d>? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data)
+    private static List<Vector2d>? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
+        int positionCount)
     {
         if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB texture coordinate accessor is missing.");
         var accessor = accessors[index];
         // Unsupported optional UV representations did not prevent geometry import before.
-        if (accessor.TryGetProperty("sparse", out _) || !accessor.TryGetProperty("bufferView", out _) ||
-            accessor.GetProperty("type").GetString() != "VEC2") return null;
+        if (accessor.TryGetProperty("sparse", out _) || accessor.GetProperty("type").GetString() != "VEC2") return null;
 
         bool normalized = accessor.TryGetProperty("normalized", out var norm) && norm.GetBoolean();
         int size = accessor.GetProperty("componentType").GetInt32() switch
@@ -387,7 +385,13 @@ public static class GlbSceneReader
         };
         if (size == 0) return null;
 
-        var (offset, count, stride) = GetRange(accessor, views, data.Length, size * 2);
+        int count = accessor.GetProperty("count").GetInt32();
+        if (count != positionCount)
+            throw new InvalidDataException("GLB texture coordinate and position counts differ.");
+        if (!accessor.TryGetProperty("bufferView", out _))
+            return Enumerable.Repeat(new Vector2d(0, 1), count).ToList();
+
+        var (offset, _, stride) = GetRange(accessor, views, data.Length, size * 2);
         var uvs = new List<Vector2d>(count);
         for (int i = 0; i < count; i++, offset += stride)
         {

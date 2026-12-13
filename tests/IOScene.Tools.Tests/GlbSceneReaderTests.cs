@@ -23,20 +23,41 @@ public class GlbSceneReaderTests
         Assert.Equal(new Vector2d(sample, 1 - sample), uvs[2]);
     }
 
-    private static MemoryStream MakeGlb(int componentType, int maximum)
+    [Fact]
+    public void Load_ReadsImplicitZeroTextureCoordinates()
+    {
+        using var input = MakeGlb(5126, 1, implicitUvs: true);
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var uvs = Assert.Single(scene.Geometries).UVs;
+        Assert.Equal([new Vector2d(0, 1), new Vector2d(0, 1), new Vector2d(0, 1)], uvs);
+    }
+
+    [Fact]
+    public void Load_RejectsAnImplicitUvCountThatDoesNotMatchPositions()
+    {
+        using var input = MakeGlb(5126, 1, implicitUvs: true, uvCount: 4);
+        Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
+    }
+
+    private static MemoryStream MakeGlb(int componentType, int maximum, bool implicitUvs = false, int uvCount = 3)
     {
         const int stride = 12;
         const int positionsLength = 36;
-        const int bufferLength = positionsLength + 3 * stride;
+        int bufferLength = positionsLength + (implicitUvs ? 0 : 3 * stride);
         string normalized = componentType == 5126 ? "false" : "true";
+        string uvView = implicitUvs ? "" : $$"""
+            ,{"buffer":0,"byteOffset":{{positionsLength}},"byteLength":{{3 * stride}},"byteStride":{{stride}},"target":34962}
+            """;
+        string uvSource = implicitUvs ? "" : "\"bufferView\":1,\"byteOffset\":4,";
         string json = $$$"""
             {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
              "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1}}]}],
              "buffers":[{"byteLength":{{{bufferLength}}}}],
-             "bufferViews":[{"buffer":0,"byteLength":{{{positionsLength}}},"target":34962},
-                {"buffer":0,"byteOffset":{{{positionsLength}}},"byteLength":{{{3 * stride}}},"byteStride":{{{stride}}},"target":34962}],
+             "bufferViews":[{"buffer":0,"byteLength":{{{positionsLength}}},"target":34962}{{{uvView}}}],
              "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
-                {"bufferView":1,"byteOffset":4,"componentType":{{{componentType}}},"normalized":{{{normalized}}},"count":3,"type":"VEC2"}]}
+                { {{{uvSource}}}"componentType":{{{componentType}}},"normalized":{{{normalized}}},"count":{{{uvCount}}},"type":"VEC2"}]}
             """;
         byte[] jsonBytes = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) & ~3));
 
@@ -54,9 +75,12 @@ public class GlbSceneReaderTests
             foreach (float coordinate in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 })
                 writer.Write(coordinate);
 
-            WriteUv(0);
-            WriteUv(1);
-            WriteUv(0.25);
+            if (!implicitUvs)
+            {
+                WriteUv(0);
+                WriteUv(1);
+                WriteUv(0.25);
+            }
 
             void WriteUv(double value)
             {
