@@ -30,6 +30,75 @@ public class ObjSceneReaderTests
     }
 
     [Fact]
+    public void Load_PreservesUvSeamsAndConcaveFaceCornerAssignments()
+    {
+        const string obj = """
+            v 0 0 0
+            v 2 0 0
+            v 2 2 0
+            v 1 1 0
+            v 0 2 0
+            vt 0
+            vt 2 0
+            vt 2 2
+            vt 1 \
+            1 # a continued texture coordinate
+            vt 0 2
+            vt .25 .75
+            vt .875 .25
+            f 1/1 2/2 3/3 4/4 5/5
+            f 1/-2 4/4 2/-1
+            l 1/1 2/2
+            p 4
+            """;
+        var scene = ObjSceneReader.Load(new MemoryStream(Encoding.UTF8.GetBytes(obj)));
+
+        Assert.Empty(scene.Validate());
+        var mesh = Assert.Single(scene.Geometries, g => g.Topology == SceneTopology.Triangles);
+        Assert.NotNull(mesh.UVs);
+        Assert.Null(mesh.Normals);
+        Assert.Equal(7, mesh.Vertices.Count);
+        Assert.Equal(12, mesh.Indices.Count);
+        Assert.All(mesh.Indices.Take(9), i => Assert.Equal(new Vector2d(mesh.Vertices[i].X, mesh.Vertices[i].Y), mesh.UVs[i]));
+        Assert.Equal([new Vector2d(.25, .75), new Vector2d(1, 1), new Vector2d(.875, .25)],
+            mesh.Indices.Skip(9).Select(i => mesh.UVs[i]));
+        Assert.All(scene.Geometries.Where(g => g.Topology != SceneTopology.Triangles), g => Assert.Null(g.UVs));
+    }
+
+    [Fact]
+    public void Load_PreservesUvAndNormalChannelsIndependently()
+    {
+        const string obj = """
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            vn 0 0 1
+            vt 0 0
+            vt NaN 0
+            vt 1 0
+            vt 0 1
+            g Both
+            f 1/1/1 2/3/1 3/4/1
+            g NormalsOnly
+            f 1/2/1 2/3/1 3//1
+            g UvsOnly
+            f 1/1/1 2/3 3/4/1
+            """;
+        var scene = ObjSceneReader.Load(new MemoryStream(Encoding.UTF8.GetBytes(obj)));
+
+        Assert.Empty(scene.Validate());
+        Vector2d[] expectedUvs = [new(0, 0), new(1, 0), new(0, 1)];
+        Vector3d[] expectedNormals = [Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ];
+        Assert.Equal(expectedUvs, scene.Geometries[0].UVs);
+        Assert.Equal(expectedNormals, scene.Geometries[0].Normals);
+        Assert.Null(scene.Geometries[1].UVs);
+        Assert.Equal(expectedNormals, scene.Geometries[1].Normals);
+        Assert.Equal(expectedUvs, scene.Geometries[2].UVs);
+        Assert.Null(scene.Geometries[2].Normals);
+        Assert.All(scene.Geometries, g => Assert.Equal(3, g.Vertices.Count));
+    }
+
+    [Fact]
     public void Load_PreservesAuthoredNormalsAtSharedPositionsAndThroughTriangulation()
     {
         const string obj = """
