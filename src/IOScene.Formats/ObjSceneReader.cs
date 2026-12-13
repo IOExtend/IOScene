@@ -6,7 +6,7 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports Wavefront OBJ models (.obj) into a scene with one model: each object or group
 /// (<c>o</c>/<c>g</c>) becomes one element drawn by one geometry per topology with only the vertices its primitives use,
-/// without changing the up axis. Complete face normals are retained. Material (<c>.mtl</c>) files are not read.
+/// without changing the up axis. Complete face normals and texture coordinates are retained. Material (<c>.mtl</c>) files are not read.
 /// </summary>
 public static class ObjSceneReader
 {
@@ -37,6 +37,7 @@ public static class ObjSceneReader
 
         var vertices = new List<Vector3d>();
         var normals = new List<Vector3d>();
+        var textureCoordinates = new List<Vector2d?>();
         var meshIndices = new List<ObjCorner>();
         var lineIndices = new List<ObjCorner>();
         var pointIndices = new List<ObjCorner>();
@@ -75,11 +76,21 @@ public static class ObjSceneReader
                     ? NormalizeNormal(new(x, y, z))
                     : Vector3d.Zero);
             }
+            else if (span.StartsWith("vt", StringComparison.Ordinal) && IsGeometryRecord(span[1..], 't'))
+            {
+                var parts = ReadContinuedRecord(reader, line, ignoreUnfinished: true).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                double v = 0;
+                // OBJ permits omission of V (default 0). Keep indices for invalid records.
+                textureCoordinates.Add(parts.Length >= 2 &&
+                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double u) &&
+                    (parts.Length == 2 || double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) &&
+                    double.IsFinite(u) && double.IsFinite(v) ? new Vector2d(u, v) : null);
+            }
             else if (IsGeometryRecord(span, 'f'))
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4)
-                    AddFace(parts, vertices, normals.Count, meshIndices);
+                    AddFace(parts, vertices, normals.Count, textureCoordinates.Count, meshIndices);
             }
             else if (IsGeometryRecord(span, 'l'))
             {
@@ -90,8 +101,8 @@ public static class ObjSceneReader
                     int current = ParseVertex(parts[i], vertices.Count);
                     if (previous >= 0 && current >= 0)
                     {
-                        lineIndices.Add(new(previous, -1));
-                        lineIndices.Add(new(current, -1));
+                        lineIndices.Add(new(previous, -1, -1));
+                        lineIndices.Add(new(current, -1, -1));
                     }
                     previous = current;
                 }
@@ -102,7 +113,7 @@ public static class ObjSceneReader
                 for (int i = 1; i < parts.Length; i++)
                 {
                     int vertex = ParseVertex(parts[i], vertices.Count);
-                    if (vertex >= 0) pointIndices.Add(new(vertex, -1));
+                    if (vertex >= 0) pointIndices.Add(new(vertex, -1, -1));
                 }
             }
             else if (span.StartsWith("o ") || span.StartsWith("g ") || span.StartsWith("o\t") || span.StartsWith("g\t"))
@@ -135,9 +146,11 @@ public static class ObjSceneReader
 
             // Compact each topology independently so unused vertices do not affect its bounds.
             var meshVertices = new List<Vector3d>();
-            // A scene channel is either complete or absent. Never invent normals for missing corners.
+            // A scene channel is either complete or absent. Never invent attributes for missing corners.
             var meshNormals = topology == SceneTopology.Triangles && primitiveIndices.All(c => IsUsableNormal(c.Normal))
                 ? new List<Vector3d>() : null;
+            var meshUvs = topology == SceneTopology.Triangles && primitiveIndices.All(c => IsUsableUv(c.Uv))
+                ? new List<Vector2d>() : null;
             var localIndex = new Dictionary<ObjCorner, int>();
             var indices = new int[primitiveIndices.Count];
             for (int i = 0; i < indices.Length; i++)
@@ -149,25 +162,29 @@ public static class ObjSceneReader
                     throw new InvalidDataException($"OBJ object '{currentMeshName}': {topology} vertex {v + 1} is outside the {vertices.Count} vertices read so far.");
                 }
 
-                var key = meshNormals is null ? new ObjCorner(v, -1) : corner;
+                var key = new ObjCorner(v, meshNormals is null ? -1 : corner.Normal, meshUvs is null ? -1 : corner.Uv);
                 if (!localIndex.TryGetValue(key, out int local))
                 {
                     local = meshVertices.Count;
                     localIndex.Add(key, local);
                     meshVertices.Add(vertices[v]);
                     meshNormals?.Add(normals[corner.Normal]);
+                    if (meshUvs is not null) meshUvs.Add(textureCoordinates[corner.Uv]!.Value);
                 }
                 indices[i] = local;
             }
 
             int geometryId = doc.Geometries.Count + 1;
-            doc.Geometries.Add(new SceneGeometry { Id = geometryId, Topology = topology, Vertices = meshVertices, Indices = indices, Normals = meshNormals });
+            doc.Geometries.Add(new SceneGeometry { Id = geometryId, Topology = topology, Vertices = meshVertices, Indices = indices, Normals = meshNormals, UVs = meshUvs });
             doc.Instances.Add(new SceneInstance { ElementId = elementId, GeometryId = geometryId, Color = new RgbaColor(180, 180, 180), Name = currentMeshName });
             primitiveIndices.Clear();
         }
 
         bool IsUsableNormal(int index) => (uint)index < (uint)normals.Count &&
             normals[index] != Vector3d.Zero;
+
+        bool IsUsableUv(int index) => (uint)index < (uint)textureCoordinates.Count &&
+            textureCoordinates[index].HasValue;
     }
 
     private static Vector3d NormalizeNormal(Vector3d normal)
@@ -177,9 +194,9 @@ public static class ObjSceneReader
         return scale > 0 && double.IsFinite(scale) ? (normal / scale).Normalized() : Vector3d.Zero;
     }
 
-    private readonly record struct ObjCorner(int Vertex, int Normal);
+    private readonly record struct ObjCorner(int Vertex, int Normal, int Uv);
 
-    private static void AddFace(string[] parts, List<Vector3d> vertices, int normalCount, List<ObjCorner> indices)
+    private static void AddFace(string[] parts, List<Vector3d> vertices, int normalCount, int uvCount, List<ObjCorner> indices)
     {
         int count = parts.Length - 1;
         if (count is > 3 and <= MaxEarClippingVertices)
@@ -188,7 +205,7 @@ public static class ObjSceneReader
             bool allResolved = true;
             for (int i = 0; i < count; i++)
             {
-                face[i] = ParseCorner(parts[i + 1], vertices.Count, normalCount);
+                face[i] = ParseCorner(parts[i + 1], vertices.Count, normalCount, uvCount);
                 allResolved &= (uint)face[i].Vertex < (uint)vertices.Count;
             }
 
@@ -200,11 +217,11 @@ public static class ObjSceneReader
         }
 
         // The triangle and large-face paths need no face buffer.
-        var first = ParseCorner(parts[1], vertices.Count, normalCount);
-        var previous = ParseCorner(parts[2], vertices.Count, normalCount);
+        var first = ParseCorner(parts[1], vertices.Count, normalCount, uvCount);
+        var previous = ParseCorner(parts[2], vertices.Count, normalCount, uvCount);
         for (int i = 3; i < parts.Length; i++)
         {
-            var current = ParseCorner(parts[i], vertices.Count, normalCount);
+            var current = ParseCorner(parts[i], vertices.Count, normalCount, uvCount);
             AddTriangle(first, previous, current, indices);
             previous = current;
         }
@@ -335,15 +352,16 @@ public static class ObjSceneReader
         return comment < 0 ? line : line[..comment];
     }
 
-    private static ObjCorner ParseCorner(string token, int vertexCount, int normalCount)
+    private static ObjCorner ParseCorner(string token, int vertexCount, int normalCount, int uvCount)
     {
         var span = token.AsSpan();
         int slash = span.IndexOf('/');
-        if (slash < 0) return new(ParseIndex(span, vertexCount), -1);
+        if (slash < 0) return new(ParseIndex(span, vertexCount), -1, -1);
         var fields = span[(slash + 1)..];
         int second = fields.IndexOf('/');
         int normal = second < 0 ? -1 : ParseIndex(fields[(second + 1)..], normalCount);
-        return new(ParseIndex(span[..slash], vertexCount), normal);
+        int uv = ParseIndex(second < 0 ? fields : fields[..second], uvCount);
+        return new(ParseIndex(span[..slash], vertexCount), normal, uv);
     }
 
     private static int ParseVertex(string token, int vertexCount)
