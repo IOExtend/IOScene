@@ -26,7 +26,13 @@ ObjSceneWriter.Save(scene, "model.obj");
 `GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours.
 It also imports the non-sparse `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 implicit zeros when no buffer view is given. It converts the vertical origin to IOScene's bottom origin.
-Image textures and additional coordinate sets are not imported.
+Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
+and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
+For opaque materials, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
+original PNG bytes. If an opaque PNG cannot be processed, including images whose alpha processing would exceed
+256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.
+Optional texture metadata is ignored. External and data URIs, additional coordinate sets, texture transforms,
+other maps and clamp/mirror wrapping are not imported.
 It flattens the node placements into one model and imports triangle, line and point primitives. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line and point records may use OBJ line continuations.
@@ -45,6 +51,8 @@ The writer emits [glTF 2.0 binary](https://registry.khronos.org/glTF/specs/2.0/g
 indexed and non-indexed triangles, lines and points, shared mesh buffers, and placements with rotation, translation,
 scale or reflection. The scene root rotates the metre-based geometry from Z up to glTF Y up. Materials carry
 linear base colours, opacity and PBR factors. PNG and JPEG textures are embedded with their UV repeat scales.
+The writer uses glTF's default opaque mode for fully opaque materials and uses blending when the tint is
+translucent or a PNG texture may contain transparency.
 
 The output contains geometry, transforms, appearance, element names, source ids and IFC GlobalIds.
 The IOScene file is the source for property sets, schedules, saved viewpoints and clash results. The writer rejects

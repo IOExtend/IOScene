@@ -74,7 +74,7 @@ public static class GlbSceneWriter
         private readonly Dictionary<int, GeometryBuffer> _geometryBuffers = new();
         private readonly Dictionary<(int GeometryId, double ScaleX, double ScaleY), int> _uvBuffers = new();
         private readonly Dictionary<(int? MaterialId, RgbaColor? Color), int> _materialIndices = new();
-        private readonly Dictionary<int, int> _textureIndices = new();
+        private readonly Dictionary<int, (int Index, bool MayHaveTransparency)> _textureEntries = new();
         private readonly Dictionary<(int GeometryId, int? Material), int> _meshIndices = new();
 
         public JsonObject Build()
@@ -239,19 +239,26 @@ public static class GlbSceneWriter
                 ["roughnessFactor"] = roughness,
                 ["metallicFactor"] = metalness,
             };
-            if (texture is not null) pbr["baseColorTexture"] = new JsonObject { ["index"] = GetTexture(texture) };
+            bool blend = color.A != byte.MaxValue;
+            if (texture is not null)
+            {
+                var (textureIndex, mayHaveTransparency) = GetTexture(texture);
+                pbr["baseColorTexture"] = new JsonObject { ["index"] = textureIndex };
+                blend |= mayHaveTransparency;
+            }
+
             var item = new JsonObject { ["pbrMetallicRoughness"] = pbr, ["doubleSided"] = true };
             if (material is not null) item["name"] = material.Name;
-            if (color.A != 255 || texture?.MimeType == "image/png") item["alphaMode"] = "BLEND";
+            if (blend) item["alphaMode"] = "BLEND";
             index = _materials.Count;
             _materialIndices.Add(key, index);
             _materials.Add(item);
             return index;
         }
 
-        private int GetTexture(SceneTexture texture)
+        private (int Index, bool MayHaveTransparency) GetTexture(SceneTexture texture)
         {
-            if (_textureIndices.TryGetValue(texture.Id, out int index)) return index;
+            if (_textureEntries.TryGetValue(texture.Id, out var entry)) return entry;
             if (texture.MimeType is not ("image/png" or "image/jpeg") || texture.Data.Length == 0)
                 throw new InvalidDataException($"Texture {texture.Id} must contain an embedded PNG or JPEG.");
             if (!double.IsFinite(texture.ScaleX) || !double.IsFinite(texture.ScaleY) || texture.ScaleX <= 0 || texture.ScaleY <= 0)
@@ -263,10 +270,10 @@ public static class GlbSceneWriter
             while (binary.BaseStream.Position % 4 != 0) binary.Write((byte)0);
             int image = _images.Count;
             _images.Add(new JsonObject { ["mimeType"] = texture.MimeType, ["bufferView"] = view });
-            index = _textures.Count;
+            entry = (_textures.Count, texture.MimeType == "image/png" && !PngOpacity.IsOpaque(texture.Data));
             _textures.Add(new JsonObject { ["source"] = image });
-            _textureIndices.Add(texture.Id, index);
-            return index;
+            _textureEntries.Add(texture.Id, entry);
+            return entry;
         }
 
         private int Accessor(long start, int count, string shape, int component, int target)
