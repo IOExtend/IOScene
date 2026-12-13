@@ -115,10 +115,12 @@ public static class GlbSceneReader
 
         // Parse Materials
         var materials = new List<SceneMaterial>();
-        if (root.TryGetProperty("materials", out var materialsEl))
+        var materialElements = root.TryGetProperty("materials", out var materialsEl)
+            ? materialsEl.EnumerateArray().ToArray() : [];
+        if (materialElements.Length > 0)
         {
             int matIdx = 0;
-            foreach (var matEl in materialsEl.EnumerateArray())
+            foreach (var matEl in materialElements)
             {
                 var mat = new SceneMaterial
                 {
@@ -300,6 +302,7 @@ public static class GlbSceneReader
             for (int i = 0; i < meshElements.Length; i++) Instantiate(i, Transform3d.Identity, null);
         }
 
+        ImportBaseColorTextures(doc, root, materialElements, bufferViews, binBuffer);
         return doc;
     }
 
@@ -409,6 +412,103 @@ public static class GlbSceneReader
             2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes) / 65535.0,
             _ => BinaryPrimitives.ReadSingleLittleEndian(bytes),
         };
+    }
+
+    private static void ImportBaseColorTextures(SceneDocument doc, JsonElement root,
+        JsonElement[] materials, JsonElement[] views, byte[] data)
+    {
+        if (materials.Length == 0 || !root.TryGetProperty("textures", out var texturesEl) ||
+            !root.TryGetProperty("images", out var imagesEl)) return;
+
+        var textures = texturesEl.EnumerateArray().ToArray();
+        var images = imagesEl.EnumerateArray().ToArray();
+        var samplers = root.TryGetProperty("samplers", out var samplersEl) ? samplersEl.EnumerateArray().ToArray() : [];
+        var imageIds = new Dictionary<int, int?>();
+        var resolvedMaterials = new HashSet<int>();
+
+        foreach (var instance in doc.Instances)
+        {
+            if (instance.MaterialId is not int mid || doc.Geometries[instance.GeometryId].UVs is null ||
+                !resolvedMaterials.Add(mid)) continue;
+            if (!materials[mid].TryGetProperty("pbrMetallicRoughness", out var pbr) ||
+                !pbr.TryGetProperty("baseColorTexture", out var info) ||
+                info.TryGetProperty("extensions", out _) ||
+                (info.TryGetProperty("texCoord", out var coord) && coord.GetInt32() != 0) ||
+                !TryGetEntry(info, "index", textures, out var texture) ||
+                !TryGetEntry(texture, "source", images, out var image) ||
+                (texture.TryGetProperty("sampler", out _) &&
+                    (!TryGetEntry(texture, "sampler", samplers, out var sampler) || !UsesRepeat(sampler))))
+                continue;
+
+            int imageIndex = texture.GetProperty("source").GetInt32();
+            if (!imageIds.TryGetValue(imageIndex, out int? textureId))
+            {
+                var sceneTexture = ReadEmbeddedTexture(image, views, data);
+                if (sceneTexture is not null)
+                {
+                    sceneTexture.Id = doc.Textures.Count;
+                    doc.Textures.Add(sceneTexture);
+                    textureId = sceneTexture.Id;
+                }
+                imageIds.Add(imageIndex, textureId);
+            }
+            if (textureId is int)
+            {
+                doc.Materials[mid].TextureId = textureId;
+                if (!pbr.TryGetProperty("baseColorFactor", out _))
+                    doc.Materials[mid].Color = RgbaColor.White;
+            }
+        }
+
+        // The same source material can also be used by a primitive with no representable UV0.
+        // Keep its tint on that geometry, but don't bind an image the scene writer cannot sample.
+        var untexturedVariants = new Dictionary<int, int>();
+        foreach (var instance in doc.Instances)
+        {
+            if (instance.MaterialId is not int mid || doc.Geometries[instance.GeometryId].UVs is not null ||
+                doc.Materials[mid].TextureId is null) continue;
+            if (!untexturedVariants.TryGetValue(mid, out int fallbackId))
+            {
+                var source = doc.Materials[mid];
+                fallbackId = doc.Materials.Count;
+                doc.Materials.Add(new SceneMaterial
+                {
+                    Id = fallbackId,
+                    Name = source.Name,
+                    Color = source.Color,
+                    Roughness = source.Roughness,
+                    Metalness = source.Metalness,
+                });
+                untexturedVariants.Add(mid, fallbackId);
+            }
+            instance.MaterialId = fallbackId;
+        }
+    }
+
+    private static bool UsesRepeat(JsonElement sampler) =>
+        (!sampler.TryGetProperty("wrapS", out var wrapS) || wrapS.GetInt32() == 10497) &&
+        (!sampler.TryGetProperty("wrapT", out var wrapT) || wrapT.GetInt32() == 10497);
+
+    private static bool TryGetEntry(JsonElement owner, string property, JsonElement[] entries, out JsonElement entry)
+    {
+        entry = default;
+        if (!owner.TryGetProperty(property, out var token) || token.ValueKind != JsonValueKind.Number ||
+            !token.TryGetInt32(out int index) || (uint)index >= entries.Length) return false;
+        entry = entries[index];
+        return true;
+    }
+
+    private static SceneTexture? ReadEmbeddedTexture(JsonElement image, JsonElement[] views, byte[] data)
+    {
+        if (image.TryGetProperty("uri", out _) ||
+            !TryGetEntry(image, "bufferView", views, out var view) ||
+            view.GetProperty("buffer").GetInt32() != 0 ||
+            !image.TryGetProperty("mimeType", out var mime) || mime.GetString() is not ("image/png" or "image/jpeg"))
+            return null;
+        int offset = view.TryGetProperty("byteOffset", out var start) ? start.GetInt32() : 0;
+        int length = view.GetProperty("byteLength").GetInt32();
+        if (offset < 0 || length <= 0 || (long)offset + length > data.Length) return null;
+        return new SceneTexture { MimeType = mime.GetString()!, Data = data.AsSpan(offset, length).ToArray() };
     }
 
     private static List<int> ReadIndicesAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data)
