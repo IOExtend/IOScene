@@ -65,6 +65,33 @@ public class ObjSceneReaderTests
         Assert.All(scene.Geometries.Where(g => g.Topology != SceneTopology.Triangles), g => Assert.Null(g.UVs));
     }
 
+    [Theory]
+    [InlineData("vt")]
+    [InlineData("vt   ")]
+    [InlineData("vt# missing UV")]
+    [InlineData("vt # missing UV")]
+    [InlineData("vt bad")]
+    public void Load_PreservesTextureCoordinateOrdinalsAfterAnInvalidRecord(string invalid)
+    {
+        string obj = $"""
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            {invalid}
+            vt 0 0
+            vt 1 0
+            vt 0 1
+            f 1/2 2/3 3/4
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var mesh = Assert.Single(scene.Geometries);
+        Assert.Equal([0, 1, 2], mesh.Indices);
+        Assert.Equal([new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(0, 1)], mesh.UVs);
+    }
+
     [Fact]
     public void Load_PreservesUvAndNormalChannelsIndependently()
     {

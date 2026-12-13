@@ -76,7 +76,8 @@ public static class ObjSceneReader
                     ? NormalizeNormal(new(x, y, z))
                     : Vector3d.Zero);
             }
-            else if (span.StartsWith("vt", StringComparison.Ordinal) && IsGeometryRecord(span[1..], 't'))
+            else if (span.StartsWith("vt", StringComparison.Ordinal) &&
+                (IsGeometryRecord(span[1..], 't') || WithoutComment(span).TrimEnd().SequenceEqual("vt")))
             {
                 var parts = ReadContinuedRecord(reader, line, ignoreUnfinished: true).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 double v = 0;

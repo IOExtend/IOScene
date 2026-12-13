@@ -32,6 +32,7 @@ indentations. Convex faces, larger faces and faces the importer cannot subdivide
 The reader ignores inline comments on those records before checking for continuations. It preserves per-corner normal
 directions when every triangle corner in the group has a finite, nonzero normal. An unfinished normal record is unusable.
 Complete per-corner face texture coordinates are retained independently of normals, with seams preserved.
+An unusable texture-coordinate record still occupies its OBJ index.
 The reader assumes metres with Z up and ignores MTL libraries.
 
 `ObjSceneWriter` bakes placed vertices into OBJ with Z up and writes triangle faces, line segments and points.
