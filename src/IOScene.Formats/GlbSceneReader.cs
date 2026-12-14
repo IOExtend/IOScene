@@ -126,7 +126,9 @@ public static class GlbSceneReader
                 var mat = new SceneMaterial
                 {
                     Id = matIdx++,
-                    Name = matEl.TryGetProperty("name", out var mn) ? mn.GetString() ?? "Material" : $"Material {matIdx}"
+                    Name = matEl.TryGetProperty("name", out var mn) ? mn.GetString() ?? "Material" : $"Material {matIdx}",
+                    // glTF's baseColorFactor defaults to opaque white.
+                    Color = RgbaColor.White,
                 };
 
                 if (matEl.TryGetProperty("pbrMetallicRoughness", out var pbr))
@@ -134,9 +136,9 @@ public static class GlbSceneReader
                     if (pbr.TryGetProperty("baseColorFactor", out var bcf) && bcf.GetArrayLength() >= 4)
                     {
                         // glTF's factor is linear; a scene colour has sRGB channels and a straight linear alpha.
+                        // An OPAQUE material (the default mode) ignores the alpha of its factor and texture.
                         var arr = bcf.EnumerateArray().ToArray();
-                        byte alpha = pbr.TryGetProperty("baseColorTexture", out _) && IsOpaque(matEl)
-                            ? byte.MaxValue : Byte(arr[3].GetDouble());
+                        byte alpha = IsOpaque(matEl) ? byte.MaxValue : Byte(arr[3].GetDouble());
                         mat.Color = new RgbaColor(Srgb(arr[0].GetDouble()), Srgb(arr[1].GetDouble()), Srgb(arr[2].GetDouble()), alpha);
                     }
                 }
@@ -478,8 +480,6 @@ public static class GlbSceneReader
                 doc.Textures.Add(sceneTexture);
             }
             doc.Materials[mid].TextureId = sceneTexture.Id;
-            if (!pbr.TryGetProperty("baseColorFactor", out _))
-                doc.Materials[mid].Color = RgbaColor.White;
         }
 
         // The same source material can also be used by a primitive with no representable UV0.

@@ -23,12 +23,13 @@ GlbSceneWriter.Save(scene, "model.glb");
 ObjSceneWriter.Save(scene, "model.obj");
 ```
 
-`GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours.
+`GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours;
+a material without a base colour factor is opaque white, glTF's default.
 It also imports the non-sparse `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 implicit zeros when no buffer view is given. It converts the vertical origin to IOScene's bottom origin.
 Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
-For opaque materials, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
+For opaque materials, textured or not, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
 original PNG bytes. If an opaque PNG cannot be processed, including images whose alpha processing would exceed
 256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.
 Optional texture metadata is ignored. External and data URIs, additional coordinate sets, texture transforms,
