@@ -141,6 +141,10 @@ public static class GlbSceneReader
                         byte alpha = IsOpaque(matEl) ? byte.MaxValue : Byte(arr[3].GetDouble());
                         mat.Color = new RgbaColor(Srgb(arr[0].GetDouble()), Srgb(arr[1].GetDouble()), Srgb(arr[2].GetDouble()), alpha);
                     }
+
+                    // An absent factor keeps the scene default rather than glTF's 1, which would turn every such material into bare metal.
+                    if (UnitFactor(pbr, "roughnessFactor") is double roughness) mat.Roughness = roughness;
+                    if (UnitFactor(pbr, "metallicFactor") is double metalness) mat.Metalness = metalness;
                 }
                 materials.Add(mat);
                 doc.Materials.Add(mat);
@@ -353,6 +357,12 @@ public static class GlbSceneReader
         double c = Math.Clamp(linear, 0, 1);
         return Byte(c <= 0.0031308 ? 12.92 * c : 1.055 * Math.Pow(c, 1 / 2.4) - 0.055);
     }
+
+    // A finite factor clamped to the 0 to 1 range that glTF allows, or null when it is absent or not a number.
+    private static double? UnitFactor(JsonElement owner, string name) =>
+        owner.TryGetProperty(name, out var token) && token.ValueKind == JsonValueKind.Number &&
+        token.TryGetDouble(out double value) && double.IsFinite(value)
+            ? Math.Clamp(value, 0, 1) : null;
 
     private static byte Byte(double value) => (byte)Math.Round(Math.Clamp(value, 0, 1) * 255, MidpointRounding.AwayFromZero);
 
