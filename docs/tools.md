@@ -45,7 +45,9 @@ An unusable texture-coordinate record still occupies its OBJ index.
 The reader assumes metres with Z up and ignores MTL libraries.
 
 `ObjSceneWriter` bakes placed vertices into OBJ with Z up and writes triangle faces, line segments and points.
-Its text-writer overload can also write an adjacent MTL library with effective colours and opacity.
+Triangle faces retain their stored texture coordinates as OBJ `vt` records, including seams and mirrored
+placements. The writer does not export texture images or MTL texture maps. Its text-writer overload can
+write an adjacent MTL library with effective colours and opacity.
 
 The writer emits [glTF 2.0 binary](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) with the element tree,
 indexed and non-indexed triangles, lines and points, shared mesh buffers, and placements with rotation, translation,
