@@ -203,17 +203,12 @@ public static class GlbSceneReader
                             ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
                             : null;
 
-                        int mode = prim.TryGetProperty("mode", out var modeProperty) ? modeProperty.GetInt32() : 4;
-                        SceneTopology topology = mode switch
-                        {
-                            0 => SceneTopology.Points,
-                            1 => SceneTopology.Lines,
-                            4 => SceneTopology.Triangles,
-                            _ => throw new NotSupportedException($"GLB primitive mode {mode} is unsupported."),
-                        };
-                        int groupSize = mode == 4 ? 3 : mode == 1 ? 2 : 1;
-                        if (indices.Count % groupSize != 0 || indices.Any(index => (uint)index >= positions.Count))
+                        int mode = 4;
+                        if (prim.TryGetProperty("mode", out var modeProperty) && !TryGetGltfInt(modeProperty, out mode))
+                            throw new InvalidDataException("GLB primitive mode must be a 32-bit integer.");
+                        if (indices.Any(index => (uint)index >= positions.Count))
                             throw new InvalidDataException("GLB primitive indices are invalid.");
+                        var (topology, expandedIndices) = ExpandPrimitive(mode, indices);
                         if (normals is not null && normals.Count != positions.Count)
                             throw new InvalidDataException("GLB normal and position counts differ.");
                         geometryId = doc.Geometries.Count;
@@ -222,7 +217,7 @@ public static class GlbSceneReader
                             Id = geometryId.Value,
                             Topology = topology,
                             Vertices = positions,
-                            Indices = indices,
+                            Indices = expandedIndices,
                             Normals = normals,
                             UVs = uvs
                         });
@@ -307,6 +302,47 @@ public static class GlbSceneReader
 
         ImportBaseColorTextures(doc, root, materialElements, bufferViews, binBuffer);
         return doc;
+    }
+
+    private static (SceneTopology Topology, List<int> Indices) ExpandPrimitive(int mode, List<int> indices)
+    {
+        int count = indices.Count;
+        if (mode is 0 or 1 or 4)
+        {
+            int group = mode == 4 ? 3 : mode == 1 ? 2 : 1;
+            if (count % group != 0) throw new InvalidDataException("GLB primitive indices are invalid.");
+            return (mode == 4 ? SceneTopology.Triangles : mode == 1 ? SceneTopology.Lines : SceneTopology.Points, indices);
+        }
+
+        if (mode is 2 or 3)
+        {
+            if (count < 2) throw new InvalidDataException("A GLB line loop or strip needs at least two vertices.");
+            int segmentCount = mode == 2 ? count : count - 1;
+            var segments = new List<int>(checked(2 * segmentCount));
+            for (int i = 0; i < segmentCount; i++)
+            {
+                segments.Add(indices[i]);
+                segments.Add(indices[(i + 1) % count]);
+            }
+            return (SceneTopology.Lines, segments);
+        }
+
+        if (mode is 5 or 6)
+        {
+            if (count < 3) throw new InvalidDataException("A GLB triangle strip or fan needs at least three vertices.");
+            var triangles = new List<int>(checked(3 * (count - 2)));
+            for (int i = 2; i < count; i++)
+            {
+                // Strips alternate the first two corners; fans reuse the first vertex.
+                bool reverse = mode == 5 && (i & 1) != 0;
+                triangles.Add(indices[mode == 6 ? 0 : reverse ? i - 1 : i - 2]);
+                triangles.Add(indices[reverse ? i - 2 : i - 1]);
+                triangles.Add(indices[i]);
+            }
+            return (SceneTopology.Triangles, triangles);
+        }
+
+        throw new NotSupportedException($"GLB primitive mode {mode} is unsupported.");
     }
 
     // The sRGB byte of a linear channel: the standard sRGB transfer function, then the nearest byte.
