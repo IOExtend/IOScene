@@ -100,6 +100,34 @@ public class ObjSceneWriterTests
     }
 
     [Fact]
+    public void Write_SkipsUnusedNormalsAndKeepsFaceCornerIndices()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Indexed", [Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY], [0, 2, 3]);
+        var tilted = new Vector3d(0, 1, 1).Normalized();
+        scene.Geometries[0].Normals = [Vector3d.UnitZ, Vector3d.Zero, tilted, Vector3d.UnitZ];
+        scene.AddMesh("Next", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.Geometries[1].Normals = [Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ];
+        using var obj = new StringWriter();
+
+        ObjSceneWriter.Write(scene, obj);
+
+        string text = obj.ToString();
+        var records = text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["f 1//1 3//2 4//3", "f 5//4 6//5 7//6"],
+            records.Where(line => line.StartsWith("f ", StringComparison.Ordinal)));
+        Assert.Equal(6, records.Count(line => line.StartsWith("vn ", StringComparison.Ordinal)));
+
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        var geometries = ObjSceneReader.Load(input).Geometries;
+        var normals = Assert.IsAssignableFrom<IReadOnlyList<Vector3d>>(geometries[0].Normals);
+        Assert.Equal(Vector3d.UnitZ, normals[0]);
+        Assert.InRange((normals[1] - tilted).Length, 0, 1e-12);
+        Assert.Equal(Vector3d.UnitZ, normals[2]);
+        Assert.Equal(scene.Geometries[1].Normals, geometries[1].Normals);
+    }
+
+    [Fact]
     public void Write_EmitsLinesPointsAndEffectiveMaterialColours()
     {
         var scene = new SceneDocument();

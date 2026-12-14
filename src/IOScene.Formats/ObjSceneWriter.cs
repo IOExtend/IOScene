@@ -102,8 +102,9 @@ public static class ObjSceneWriter
                 ? Vector3d.Dot(Vector3d.Cross(ScaleAxis(transform.XAxis), ScaleAxis(transform.YAxis)), ScaleAxis(transform.ZAxis))
                 : 0;
             bool mirrored = orientation < 0;
+            int[]? normalIndices = null;
             var normals = orientation != 0 && geometry.Normals is { } sourceNormals
-                ? TransformNormals(sourceNormals, transform, mirrored) : null;
+                ? TransformNormals(sourceNormals, geometry.Indices, transform, mirrored, out normalIndices) : null;
             if (normals is not null)
                 foreach (var normal in normals)
                     output.WriteLine(FormattableString.Invariant($"vn {normal.X:R} {normal.Y:R} {normal.Z:R}"));
@@ -121,7 +122,7 @@ public static class ObjSceneWriter
             }
             vertexOffset += geometry.Vertices.Count;
             uvOffset += uvs?.Count ?? 0;
-            normalOffset += normals?.Length ?? 0;
+            normalOffset += normals?.Count ?? 0;
 
             int VertexIndex(int index) => geometry.Indices.Count == 0 ? index : geometry.Indices[index];
             long Index(int index) => vertexOffset + VertexIndex(index);
@@ -130,15 +131,28 @@ public static class ObjSceneWriter
             {
                 int vertex = VertexIndex(index);
                 if (normals is null) return FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}");
+                long normalIndex = normalOffset + (normalIndices?[vertex] ?? vertex);
                 return uvs is null
-                    ? FormattableString.Invariant($"{vertexOffset + vertex}//{normalOffset + vertex}")
-                    : FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}/{normalOffset + vertex}");
+                    ? FormattableString.Invariant($"{vertexOffset + vertex}//{normalIndex}")
+                    : FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}/{normalIndex}");
             }
         }
     }
 
-    private static Vector3d[]? TransformNormals(IReadOnlyList<Vector3d> source, Transform3d transform, bool mirrored)
+    private static List<Vector3d>? TransformNormals(IReadOnlyList<Vector3d> source, IReadOnlyList<int> indices,
+        Transform3d transform, bool mirrored, out int[]? normalIndices)
     {
+        // Indexed meshes can contain unused vertices. Mark the referenced ones before compacting their normals.
+        normalIndices = null;
+        int capacity = source.Count;
+        if (indices.Count != 0)
+        {
+            normalIndices = new int[source.Count];
+            Array.Fill(normalIndices, -1);
+            foreach (int vertex in indices) normalIndices[vertex] = 0;
+            capacity = Math.Min(capacity, indices.Count);
+        }
+
         double sx = MaxComponent(transform.XAxis), sy = MaxComponent(transform.YAxis), sz = MaxComponent(transform.ZAxis);
         var x = transform.XAxis / sx;
         var y = transform.YAxis / sy;
@@ -148,9 +162,10 @@ public static class ObjSceneWriter
         var nx = Vector3d.Cross(y, z);
         var ny = Vector3d.Cross(z, x);
         var nz = Vector3d.Cross(x, y);
-        var result = new Vector3d[source.Count];
-        for (int i = 0; i < result.Length; i++)
+        var result = new List<Vector3d>(capacity);
+        for (int i = 0; i < source.Count; i++)
         {
+            if (normalIndices is not null && normalIndices[i] < 0) continue;
             var normal = ScaleAxis(source[i]);
             if (normal == Vector3d.Zero) return null;
 
@@ -163,7 +178,8 @@ public static class ObjSceneWriter
             double wz = normal.Z == 0 ? 0 : normal.Z * (scale / sz);
             var placed = ScaleAxis(nx * wx + ny * wy + nz * wz);
             if (placed == Vector3d.Zero) return null;
-            result[i] = (mirrored ? -placed : placed).Normalized();
+            if (normalIndices is not null) normalIndices[i] = result.Count;
+            result.Add((mirrored ? -placed : placed).Normalized());
         }
         return result;
     }
