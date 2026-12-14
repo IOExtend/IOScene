@@ -24,6 +24,36 @@ public class ObjSceneWriterTests
     }
 
     [Fact]
+    public void Write_KeepsTextureCoordinatesAcrossMixedObjectsAndMirroredPlacements()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Unmapped", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.AddMesh("Mapped", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [2, 0, 1]);
+        scene.Geometries[1].UVs = [new(-0.25, 0.2), new(1.5, 0.4), new(0.75, 0.9)];
+        scene.Instances.Add(new SceneInstance
+        {
+            Name = "Mirrored", ElementId = scene.Instances[1].ElementId, GeometryId = scene.Instances[1].GeometryId,
+            Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, new(5, 0, 0)),
+        });
+        scene.AddMesh("Unindexed", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.Geometries[2].UVs = [new(0, 0), new(1, 0), new(0, 1)];
+        using var obj = new StringWriter();
+
+        ObjSceneWriter.Write(scene, obj);
+
+        string text = obj.ToString();
+        var records = text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["f 1 2 3", "f 6/3 4/1 5/2", "f 9/6 8/5 7/4", "f 10/7 11/8 12/9"],
+            records.Where(record => record.StartsWith("f ", StringComparison.Ordinal)));
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        var geometries = ObjSceneReader.Load(input).Geometries;
+        Assert.Null(geometries[0].UVs);
+        Assert.Equal([new(0.75, 0.9), new(-0.25, 0.2), new(1.5, 0.4)], geometries[1].UVs);
+        Assert.Equal([new(0.75, 0.9), new(1.5, 0.4), new(-0.25, 0.2)], geometries[2].UVs);
+        Assert.Equal(scene.Geometries[2].UVs, geometries[3].UVs);
+    }
+
+    [Fact]
     public void Write_EmitsLinesPointsAndEffectiveMaterialColours()
     {
         var scene = new SceneDocument();
