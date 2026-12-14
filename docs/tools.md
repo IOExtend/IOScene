@@ -48,10 +48,8 @@ The reader assumes metres with Z up and ignores MTL libraries.
 
 `ObjSceneWriter` bakes placed vertices into OBJ with Z up and writes triangle faces, line segments and points.
 Triangle faces retain their stored texture coordinates as OBJ `vt` records, including seams and mirrored
-placements. It also retains authored normals as OBJ `vn` records, transformed independently from positions
-and kept with their face corners when a placement is mirrored. Singular placements and unusable normals
-leave normal generation to the OBJ reader. The writer does not export texture images or MTL texture maps.
-Its text-writer overload can write an adjacent MTL library with effective colours and opacity.
+placements. The writer does not export texture images or MTL texture maps. Its text-writer overload can
+write an adjacent MTL library with effective colours and opacity.
 
 The writer emits [glTF 2.0 binary](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) with the element tree,
 indexed and non-indexed triangles, lines and points, shared mesh buffers, and placements with rotation, translation,
@@ -64,6 +62,12 @@ The output contains geometry, transforms, appearance, element names, source ids 
 The IOScene file is the source for property sets, schedules, saved viewpoints and clash results. The writer rejects
 sheared placements, textures without UVs and coordinates outside the float32 range. It omits normals when a geometry
 carries a degenerate normal so readers can generate their own.
+
+### OBJ face normals
+
+The OBJ writer keeps authored triangle normals as `vn` records. It transforms normals
+independently from positions and preserves their face-corner assignments when a placement
+is mirrored. Singular placements and unusable normals leave normal generation to the OBJ reader.
 
 ## Measurements
 
