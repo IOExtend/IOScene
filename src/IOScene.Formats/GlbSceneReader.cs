@@ -250,7 +250,7 @@ public static class GlbSceneReader
                     GeometryId = geometryId.Value,
                     Transform = world.Then(YupToZup),
                     MaterialId = matId,
-                    Color = matId is null ? new RgbaColor(200, 200, 200) : null,
+                    Color = matId is null ? RgbaColor.White : null,
                     Name = meshName,
                 });
             }

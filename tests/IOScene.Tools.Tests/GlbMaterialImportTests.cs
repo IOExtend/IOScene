@@ -14,8 +14,9 @@ public class GlbMaterialImportTests
     [InlineData("MASK", 64)]
     public void Load_IgnoresBaseColorAlphaOfOpaqueMaterials(string? mode, int expectedAlpha)
     {
-        using var input = RewriteGlb(CreateSource(), material =>
+        using var input = RewriteGlb(CreateSource(), root =>
         {
+            var material = root["materials"]![0]!.AsObject();
             material["pbrMetallicRoughness"]!["baseColorFactor"] = new JsonArray(1, 0, 0, 0.25);
             if (mode is null) material.Remove("alphaMode");
             else material["alphaMode"] = mode;
@@ -30,8 +31,9 @@ public class GlbMaterialImportTests
     [Fact]
     public void Load_RoundTripsAnOpaqueMaterialWithATranslucentFactorAsOpaque()
     {
-        using var input = RewriteGlb(CreateSource(), material =>
+        using var input = RewriteGlb(CreateSource(), root =>
         {
+            var material = root["materials"]![0]!.AsObject();
             material["pbrMetallicRoughness"]!["baseColorFactor"] = new JsonArray(0, 0, 1, 0.5);
             material.Remove("alphaMode");
         });
@@ -47,8 +49,9 @@ public class GlbMaterialImportTests
     [InlineData(true)]
     public void Load_UsesWhiteWhenTheBaseColorFactorIsAbsent(bool withoutPbrBlock)
     {
-        using var input = RewriteGlb(CreateSource(), material =>
+        using var input = RewriteGlb(CreateSource(), root =>
         {
+            var material = root["materials"]![0]!.AsObject();
             if (withoutPbrBlock) material.Remove("pbrMetallicRoughness");
             else material["pbrMetallicRoughness"]!.AsObject().Remove("baseColorFactor");
         });
@@ -57,6 +60,30 @@ public class GlbMaterialImportTests
 
         Assert.Empty(scene.Validate());
         Assert.Equal(RgbaColor.White, Assert.Single(scene.Materials).Color);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_UsesWhiteWhenThePrimitiveHasNoMaterial(bool withMaterialLibrary)
+    {
+        using var input = RewriteGlb(CreateSource(), root =>
+        {
+            root["meshes"]![0]!["primitives"]![0]!.AsObject().Remove("material");
+            if (!withMaterialLibrary) root.Remove("materials");
+        });
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var instance = Assert.Single(scene.Instances);
+        Assert.Null(instance.MaterialId);
+        Assert.Equal(RgbaColor.White, instance.Color);
+
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        var factor = ReadMaterial(output.ToArray())["pbrMetallicRoughness"]!["baseColorFactor"]!.AsArray();
+        Assert.Equal(new double[] { 1, 1, 1, 1 }, factor.Select(channel => channel!.GetValue<double>()));
     }
 
     // One triangle drawn with one untextured material.
@@ -77,11 +104,11 @@ public class GlbMaterialImportTests
         return JsonNode.Parse(glb.AsSpan(20, length))!["materials"]![0]!.AsObject();
     }
 
-    private static MemoryStream RewriteGlb(byte[] glb, Action<JsonObject> editMaterial)
+    private static MemoryStream RewriteGlb(byte[] glb, Action<JsonObject> editManifest)
     {
         int oldJsonLength = BinaryPrimitives.ReadInt32LittleEndian(glb.AsSpan(12));
         var root = JsonNode.Parse(glb.AsSpan(20, oldJsonLength))!.AsObject();
-        editMaterial(root["materials"]![0]!.AsObject());
+        editManifest(root);
         string json = root.ToJsonString();
         byte[] bytes = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) & ~3));
         var rest = glb.AsSpan(20 + oldJsonLength);
