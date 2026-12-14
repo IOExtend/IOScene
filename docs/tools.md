@@ -23,7 +23,8 @@ GlbSceneWriter.Save(scene, "model.glb");
 ObjSceneWriter.Save(scene, "model.obj");
 ```
 
-`GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours.
+`GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices, base material colours and
+the roughness and metallic factors, clamped to 0 to 1; a material without a factor keeps the IOScene default for it.
 It also imports the non-sparse `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 implicit zeros when no buffer view is given. It converts the vertical origin to IOScene's bottom origin.
 Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
