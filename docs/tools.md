@@ -25,8 +25,8 @@ ObjSceneWriter.Save(scene, "model.obj");
 
 `GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours;
 a material without a base colour factor is opaque white, glTF's default.
-It also imports the non-sparse `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
-implicit zeros when no buffer view is given. It converts the vertical origin to IOScene's bottom origin.
+It also imports the `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
+sparse replacements over a dense base or implicit zeros. It converts the vertical origin to IOScene's bottom origin. Other accessors still require dense data.
 Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
 For opaque materials, textured or not, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
@@ -34,7 +34,9 @@ original PNG bytes. If an opaque PNG cannot be processed, including images whose
 256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.
 Optional texture metadata is ignored. External and data URIs, additional coordinate sets, texture transforms,
 other maps and clamp/mirror wrapping are not imported.
-It flattens the node placements into one model and imports triangle, line and point primitives. Files declaring
+It flattens the node placements into one model and imports all seven core primitive modes: points, lines,
+line loops and strips, triangles, triangle strips and fans. Loops, strips and fans are expanded into explicit
+line pairs or consistently wound triangles without changing the vertex attributes. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line and point records may use OBJ line continuations.
 Concave faces with a simple planar boundary and up to 256 vertices are triangulated without filling their
@@ -46,7 +48,9 @@ An unusable texture-coordinate record still occupies its OBJ index.
 The reader assumes metres with Z up and ignores MTL libraries.
 
 `ObjSceneWriter` bakes placed vertices into OBJ with Z up and writes triangle faces, line segments and points.
-Its text-writer overload can also write an adjacent MTL library with effective colours and opacity.
+Triangle faces retain their stored texture coordinates as OBJ `vt` records, including seams and mirrored
+placements. The writer does not export texture images or MTL texture maps. Its text-writer overload can
+write an adjacent MTL library with effective colours and opacity.
 
 The writer emits [glTF 2.0 binary](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) with the element tree,
 indexed and non-indexed triangles, lines and points, shared mesh buffers, and placements with rotation, translation,

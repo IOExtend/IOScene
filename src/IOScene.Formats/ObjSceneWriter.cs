@@ -50,6 +50,7 @@ public static class ObjSceneWriter
         var materialColours = materials is null ? null : scene.Materials.ToDictionary(item => item.Id, item => item.Color);
         var colourNames = new Dictionary<RgbaColor, string>();
         long vertexOffset = 1;
+        long uvOffset = 1;
         if (materialFileName is not null) output.WriteLine($"mtllib {materialFileName}");
         foreach (var instance in scene.Instances)
         {
@@ -90,6 +91,12 @@ public static class ObjSceneWriter
                 SceneTopology.Points => 1,
                 _ => throw new InvalidDataException($"Unsupported OBJ topology: {geometry.Topology}."),
             };
+            // OBJ numbers position and texture records independently.
+            var uvs = stride == 3 ? geometry.UVs : null;
+            if (uvs is not null)
+                foreach (var uv in uvs)
+                    output.WriteLine(FormattableString.Invariant($"vt {uv.X:R} {uv.Y:R}"));
+
             bool mirrored = stride == 3 &&
                 Vector3d.Dot(Vector3d.Cross(ScaleAxis(transform.XAxis), ScaleAxis(transform.YAxis)), ScaleAxis(transform.ZAxis)) < 0;
             int count = geometry.Indices.Count == 0 ? geometry.Vertices.Count : geometry.Indices.Count;
@@ -97,15 +104,24 @@ public static class ObjSceneWriter
             {
                 var record = stride switch
                 {
-                    3 => FormattableString.Invariant($"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
+                    3 when uvs is null => FormattableString.Invariant($"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
+                    3 => $"f {FaceCorner(i)} {FaceCorner(i + (mirrored ? 2 : 1))} {FaceCorner(i + (mirrored ? 1 : 2))}",
                     2 => FormattableString.Invariant($"l {Index(i)} {Index(i + 1)}"),
                     _ => FormattableString.Invariant($"p {Index(i)}"),
                 };
                 output.WriteLine(record);
             }
             vertexOffset += geometry.Vertices.Count;
+            uvOffset += uvs?.Count ?? 0;
 
-            long Index(int index) => vertexOffset + (geometry.Indices.Count == 0 ? index : geometry.Indices[index]);
+            int VertexIndex(int index) => geometry.Indices.Count == 0 ? index : geometry.Indices[index];
+            long Index(int index) => vertexOffset + VertexIndex(index);
+
+            string FaceCorner(int index)
+            {
+                int vertex = VertexIndex(index);
+                return FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}");
+            }
         }
     }
 
