@@ -203,7 +203,9 @@ public static class GlbSceneReader
                             ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
                             : null;
 
-                        int mode = prim.TryGetProperty("mode", out var modeProperty) ? modeProperty.GetInt32() : 4;
+                        int mode = 4;
+                        if (prim.TryGetProperty("mode", out var modeProperty) && !TryGetGltfInt(modeProperty, out mode))
+                            throw new InvalidDataException("GLB primitive mode must be a 32-bit integer.");
                         if (indices.Any(index => (uint)index >= positions.Count))
                             throw new InvalidDataException("GLB primitive indices are invalid.");
                         var (topology, expandedIndices) = ExpandPrimitive(mode, indices);
@@ -475,7 +477,7 @@ public static class GlbSceneReader
                 !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
                 (info.TryGetProperty("extensions", out var extensions) && extensions.ValueKind == JsonValueKind.Object &&
                     extensions.TryGetProperty("KHR_texture_transform", out _)) ||
-                (info.TryGetProperty("texCoord", out var coord) && (!TryGetTextureInt(coord, out int channel) || channel != 0)) ||
+                (info.TryGetProperty("texCoord", out var coord) && (!TryGetGltfInt(coord, out int channel) || channel != 0)) ||
                 !TryGetIndex(info, "index", textures.Length, out int textureIndex))
                 continue;
 
@@ -547,24 +549,24 @@ public static class GlbSceneReader
 
     private static bool UsesRepeat(JsonElement sampler) =>
         sampler.ValueKind == JsonValueKind.Object &&
-        (!sampler.TryGetProperty("wrapS", out var wrapS) || (TryGetTextureInt(wrapS, out int s) && s == 10497)) &&
-        (!sampler.TryGetProperty("wrapT", out var wrapT) || (TryGetTextureInt(wrapT, out int t) && t == 10497));
+        (!sampler.TryGetProperty("wrapS", out var wrapS) || (TryGetGltfInt(wrapS, out int s) && s == 10497)) &&
+        (!sampler.TryGetProperty("wrapT", out var wrapT) || (TryGetGltfInt(wrapT, out int t) && t == 10497));
 
     private static bool TryGetIndex(JsonElement owner, string property, int count, out int index)
     {
         index = 0;
         return owner.ValueKind == JsonValueKind.Object && owner.TryGetProperty(property, out var token) &&
-            TryGetTextureInt(token, out index) && (uint)index < count;
+            TryGetGltfInt(token, out index) && (uint)index < count;
     }
 
-    private static bool TryGetTextureInt(JsonElement token, out int value)
+    private static bool TryGetGltfInt(JsonElement token, out int value)
     {
         value = 0;
         if (token.ValueKind != JsonValueKind.Number) return false;
         if (token.TryGetInt32(out value)) return true;
 
         // glTF integers may use fractions of zero and exponent notation. Work with decimal digits
-        // so values very close to an integer cannot round into a valid texture index or byte range.
+        // so fractional values cannot round into a valid integer.
         var raw = token.GetRawText().AsSpan();
         bool negative = raw[0] == '-';
         if (negative) raw = raw[1..];
@@ -610,9 +612,9 @@ public static class GlbSceneReader
         var view = views[viewIndex];
         int offset = 0;
         if (view.ValueKind != JsonValueKind.Object ||
-            !view.TryGetProperty("buffer", out var buffer) || !TryGetTextureInt(buffer, out int bufferIndex) || bufferIndex != 0 ||
-            (view.TryGetProperty("byteOffset", out var start) && !TryGetTextureInt(start, out offset)) ||
-            !view.TryGetProperty("byteLength", out var size) || !TryGetTextureInt(size, out int length) ||
+            !view.TryGetProperty("buffer", out var buffer) || !TryGetGltfInt(buffer, out int bufferIndex) || bufferIndex != 0 ||
+            (view.TryGetProperty("byteOffset", out var start) && !TryGetGltfInt(start, out offset)) ||
+            !view.TryGetProperty("byteLength", out var size) || !TryGetGltfInt(size, out int length) ||
             offset < 0 || length <= 0 || (long)offset + length > data.Length)
             return null;
 

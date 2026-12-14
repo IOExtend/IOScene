@@ -7,11 +7,13 @@ namespace IOScene.Tools.Tests;
 public class GlbPrimitiveModeTests
 {
     [Theory]
-    [InlineData(2, SceneTopology.Lines, new[] { 0, 1, 1, 2, 2, 3, 3, 0 })]
-    [InlineData(3, SceneTopology.Lines, new[] { 0, 1, 1, 2, 2, 3 })]
-    [InlineData(5, SceneTopology.Triangles, new[] { 0, 1, 2, 2, 1, 3 })]
-    [InlineData(6, SceneTopology.Triangles, new[] { 0, 1, 2, 0, 2, 3 })]
-    public void Load_ExpandsConnectedPrimitivesWithoutReorderingVertices(int mode, SceneTopology topology, int[] order)
+    [InlineData("2", SceneTopology.Lines, new[] { 0, 1, 1, 2, 2, 3, 3, 0 })]
+    [InlineData("3", SceneTopology.Lines, new[] { 0, 1, 1, 2, 2, 3 })]
+    [InlineData("5", SceneTopology.Triangles, new[] { 0, 1, 2, 2, 1, 3 })]
+    [InlineData("6", SceneTopology.Triangles, new[] { 0, 1, 2, 0, 2, 3 })]
+    [InlineData("2.0", SceneTopology.Lines, new[] { 0, 1, 1, 2, 2, 3, 3, 0 })]
+    [InlineData("5e0", SceneTopology.Triangles, new[] { 0, 1, 2, 2, 1, 3 })]
+    public void Load_ExpandsConnectedPrimitivesWithoutReorderingVertices(string mode, SceneTopology topology, int[] order)
     {
         foreach (bool indexed in new[] { false, true })
         {
@@ -32,7 +34,14 @@ public class GlbPrimitiveModeTests
         }
     }
 
-    private static MemoryStream MakeGlb(int mode, bool indexed)
+    [Fact]
+    public void Load_RejectsFractionalPrimitiveModeWithoutRounding()
+    {
+        using var input = MakeGlb("5.0000000000000000000000000000001", indexed: true);
+        Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
+    }
+
+    private static MemoryStream MakeGlb(string mode, bool indexed)
     {
         int size = indexed ? 52 : 48;
         string indexRef = indexed ? ""","indices":1""" : "";
