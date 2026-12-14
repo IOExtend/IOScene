@@ -54,6 +54,80 @@ public class ObjSceneWriterTests
     }
 
     [Fact]
+    public void Write_KeepsAuthoredNormalsUnderReflectionAndNonUniformShear()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("No attributes", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.AddMesh("UV only", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.Geometries[1].UVs = [new(0, 0), new(1, 0), new(0, 1)];
+        scene.AddMesh("Normal only", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.Geometries[2].Normals = [Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ];
+        scene.AddMesh("Normals and UV", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Geometries[3].Normals = [new(1, 0, 1), new(0, 1, 1), Vector3d.UnitZ];
+        scene.Geometries[3].UVs = scene.Geometries[1].UVs;
+        scene.Instances[3].Transform = new(new(-2, 0, 0), new(1, 3, 0), new(0, 0, 4), new(10, 20, 30));
+        using var obj = new StringWriter();
+
+        ObjSceneWriter.Write(scene, obj);
+
+        string text = obj.ToString();
+        Assert.Equal(["f 1 2 3", "f 4/1 5/2 6/3", "f 7//1 8//2 9//3", "f 10/4/4 12/6/6 11/5/5"],
+            text.Split(Environment.NewLine).Where(line => line.StartsWith("f ", StringComparison.Ordinal)));
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        var geometry = ObjSceneReader.Load(input).Geometries[3];
+        Assert.Equal([new(10, 20, 30), new(11, 23, 30), new(8, 20, 30)], geometry.Vertices);
+        var normals = Assert.IsAssignableFrom<IReadOnlyList<Vector3d>>(geometry.Normals);
+        Assert.InRange((normals[0] - new Vector3d(-0.5, 1d / 6, 0.25).Normalized()).Length, 0, 1e-12);
+        Assert.Equal(Vector3d.UnitZ, normals[1]);
+        Assert.InRange((normals[2] - new Vector3d(0, 1d / 3, 0.25).Normalized()).Length, 0, 1e-12);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_LeavesNormalsToConsumerWhenNotUsable(bool singular)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.Geometries[0].Normals = [Vector3d.UnitZ, singular ? Vector3d.UnitZ : Vector3d.Zero, Vector3d.UnitZ];
+        if (singular) scene.Instances[0].Transform = new(Vector3d.UnitX, Vector3d.UnitY, Vector3d.Zero, Vector3d.Zero);
+        using var obj = new StringWriter();
+
+        ObjSceneWriter.Write(scene, obj);
+
+        Assert.DoesNotContain("vn ", obj.ToString());
+        Assert.Contains("f 1 2 3", obj.ToString());
+    }
+
+    [Fact]
+    public void Write_SkipsUnusedNormalsAndKeepsFaceCornerIndices()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Indexed", [Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY], [0, 2, 3]);
+        var tilted = new Vector3d(0, 1, 1).Normalized();
+        scene.Geometries[0].Normals = [Vector3d.UnitZ, Vector3d.Zero, tilted, Vector3d.UnitZ];
+        scene.AddMesh("Next", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.Geometries[1].Normals = [Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ];
+        using var obj = new StringWriter();
+
+        ObjSceneWriter.Write(scene, obj);
+
+        string text = obj.ToString();
+        var records = text.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(["f 1//1 3//2 4//3", "f 5//4 6//5 7//6"],
+            records.Where(line => line.StartsWith("f ", StringComparison.Ordinal)));
+        Assert.Equal(6, records.Count(line => line.StartsWith("vn ", StringComparison.Ordinal)));
+
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(text));
+        var geometries = ObjSceneReader.Load(input).Geometries;
+        var normals = Assert.IsAssignableFrom<IReadOnlyList<Vector3d>>(geometries[0].Normals);
+        Assert.Equal(Vector3d.UnitZ, normals[0]);
+        Assert.InRange((normals[1] - tilted).Length, 0, 1e-12);
+        Assert.Equal(Vector3d.UnitZ, normals[2]);
+        Assert.Equal(scene.Geometries[1].Normals, geometries[1].Normals);
+    }
+
+    [Fact]
     public void Write_EmitsLinesPointsAndEffectiveMaterialColours()
     {
         var scene = new SceneDocument();

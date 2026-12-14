@@ -65,6 +65,13 @@ The IOScene file is the source for property sets, schedules, saved viewpoints an
 sheared placements, textures without UVs and coordinates outside the float32 range. It omits normals when a geometry
 carries a degenerate normal so readers can generate their own.
 
+### OBJ face normals
+
+The OBJ writer keeps authored triangle normals as `vn` records. It transforms normals
+independently from positions and preserves their face-corner assignments when a placement
+is mirrored. Only normals referenced by triangle corners are written. Singular placements and unusable
+corner normals leave normal generation to the OBJ reader.
+
 ## Measurements
 
 ```csharp

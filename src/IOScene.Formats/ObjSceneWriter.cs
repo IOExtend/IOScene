@@ -51,6 +51,7 @@ public static class ObjSceneWriter
         var colourNames = new Dictionary<RgbaColor, string>();
         long vertexOffset = 1;
         long uvOffset = 1;
+        long normalOffset = 1;
         if (materialFileName is not null) output.WriteLine($"mtllib {materialFileName}");
         foreach (var instance in scene.Instances)
         {
@@ -91,20 +92,28 @@ public static class ObjSceneWriter
                 SceneTopology.Points => 1,
                 _ => throw new InvalidDataException($"Unsupported OBJ topology: {geometry.Topology}."),
             };
-            // OBJ numbers position and texture records independently.
+            // OBJ numbers position, texture and normal records independently.
             var uvs = stride == 3 ? geometry.UVs : null;
             if (uvs is not null)
                 foreach (var uv in uvs)
                     output.WriteLine(FormattableString.Invariant($"vt {uv.X:R} {uv.Y:R}"));
 
-            bool mirrored = stride == 3 &&
-                Vector3d.Dot(Vector3d.Cross(ScaleAxis(transform.XAxis), ScaleAxis(transform.YAxis)), ScaleAxis(transform.ZAxis)) < 0;
+            double orientation = stride == 3
+                ? Vector3d.Dot(Vector3d.Cross(ScaleAxis(transform.XAxis), ScaleAxis(transform.YAxis)), ScaleAxis(transform.ZAxis))
+                : 0;
+            bool mirrored = orientation < 0;
+            int[]? normalIndices = null;
+            var normals = orientation != 0 && geometry.Normals is { } sourceNormals
+                ? TransformNormals(sourceNormals, geometry.Indices, transform, mirrored, out normalIndices) : null;
+            if (normals is not null)
+                foreach (var normal in normals)
+                    output.WriteLine(FormattableString.Invariant($"vn {normal.X:R} {normal.Y:R} {normal.Z:R}"));
             int count = geometry.Indices.Count == 0 ? geometry.Vertices.Count : geometry.Indices.Count;
             for (int i = 0; i < count; i += stride)
             {
                 var record = stride switch
                 {
-                    3 when uvs is null => FormattableString.Invariant($"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
+                    3 when uvs is null && normals is null => FormattableString.Invariant($"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
                     3 => $"f {FaceCorner(i)} {FaceCorner(i + (mirrored ? 2 : 1))} {FaceCorner(i + (mirrored ? 1 : 2))}",
                     2 => FormattableString.Invariant($"l {Index(i)} {Index(i + 1)}"),
                     _ => FormattableString.Invariant($"p {Index(i)}"),
@@ -113,6 +122,7 @@ public static class ObjSceneWriter
             }
             vertexOffset += geometry.Vertices.Count;
             uvOffset += uvs?.Count ?? 0;
+            normalOffset += normals?.Count ?? 0;
 
             int VertexIndex(int index) => geometry.Indices.Count == 0 ? index : geometry.Indices[index];
             long Index(int index) => vertexOffset + VertexIndex(index);
@@ -120,14 +130,66 @@ public static class ObjSceneWriter
             string FaceCorner(int index)
             {
                 int vertex = VertexIndex(index);
-                return FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}");
+                if (normals is null) return FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}");
+                long normalIndex = normalOffset + (normalIndices?[vertex] ?? vertex);
+                return uvs is null
+                    ? FormattableString.Invariant($"{vertexOffset + vertex}//{normalIndex}")
+                    : FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}/{normalIndex}");
             }
         }
     }
 
+    private static List<Vector3d>? TransformNormals(IReadOnlyList<Vector3d> source, IReadOnlyList<int> indices,
+        Transform3d transform, bool mirrored, out int[]? normalIndices)
+    {
+        // Indexed meshes can contain unused vertices. Mark the referenced ones before compacting their normals.
+        normalIndices = null;
+        int capacity = source.Count;
+        if (indices.Count != 0)
+        {
+            normalIndices = new int[source.Count];
+            Array.Fill(normalIndices, -1);
+            foreach (int vertex in indices) normalIndices[vertex] = 0;
+            capacity = Math.Min(capacity, indices.Count);
+        }
+
+        double sx = MaxComponent(transform.XAxis), sy = MaxComponent(transform.YAxis), sz = MaxComponent(transform.ZAxis);
+        var x = transform.XAxis / sx;
+        var y = transform.YAxis / sy;
+        var z = transform.ZAxis / sz;
+        // Inverse transpose uses the cofactor columns. The determinant's
+        // magnitude cancels on normalization; its sign does not.
+        var nx = Vector3d.Cross(y, z);
+        var ny = Vector3d.Cross(z, x);
+        var nz = Vector3d.Cross(x, y);
+        var result = new List<Vector3d>(capacity);
+        for (int i = 0; i < source.Count; i++)
+        {
+            if (normalIndices is not null && normalIndices[i] < 0) continue;
+            var normal = ScaleAxis(source[i]);
+            if (normal == Vector3d.Zero) return null;
+
+            // Only relative inverse axis scales matter. Keeping the weights
+            // bounded avoids overflow even for very small placements.
+            double scale = Math.Min(normal.X == 0 ? double.PositiveInfinity : sx,
+                Math.Min(normal.Y == 0 ? double.PositiveInfinity : sy, normal.Z == 0 ? double.PositiveInfinity : sz));
+            double wx = normal.X == 0 ? 0 : normal.X * (scale / sx);
+            double wy = normal.Y == 0 ? 0 : normal.Y * (scale / sy);
+            double wz = normal.Z == 0 ? 0 : normal.Z * (scale / sz);
+            var placed = ScaleAxis(nx * wx + ny * wy + nz * wz);
+            if (placed == Vector3d.Zero) return null;
+            if (normalIndices is not null) normalIndices[i] = result.Count;
+            result.Add((mirrored ? -placed : placed).Normalized());
+        }
+        return result;
+    }
+
+    private static double MaxComponent(Vector3d value) =>
+        Math.Max(Math.Abs(value.X), Math.Max(Math.Abs(value.Y), Math.Abs(value.Z)));
+
     private static Vector3d ScaleAxis(Vector3d axis)
     {
-        double scale = Math.Max(Math.Abs(axis.X), Math.Max(Math.Abs(axis.Y), Math.Abs(axis.Z)));
+        double scale = MaxComponent(axis);
         return scale > 0 ? axis / scale : axis;
     }
 }
