@@ -33,7 +33,9 @@ original PNG bytes. If an opaque PNG cannot be processed, including images whose
 256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.
 Optional texture metadata is ignored. External and data URIs, additional coordinate sets, texture transforms,
 other maps and clamp/mirror wrapping are not imported.
-It flattens the node placements into one model and imports triangle, line and point primitives. Files declaring
+It flattens the node placements into one model and imports all seven core primitive modes: points, lines,
+line loops and strips, triangles, triangle strips and fans. Loops, strips and fans are expanded into explicit
+line pairs or consistently wound triangles without changing the vertex attributes. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line and point records may use OBJ line continuations.
 Concave faces with a simple planar boundary and up to 256 vertices are triangulated without filling their
