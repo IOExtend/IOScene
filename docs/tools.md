@@ -24,8 +24,8 @@ ObjSceneWriter.Save(scene, "model.obj");
 ```
 
 `GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices and base material colours.
-It also imports the non-sparse `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
-implicit zeros when no buffer view is given. It converts the vertical origin to IOScene's bottom origin.
+It also imports the `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
+sparse replacements over a dense base or implicit zeros. It converts the vertical origin to IOScene's bottom origin. Other accessors still require dense data.
 Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
 For opaque materials, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
