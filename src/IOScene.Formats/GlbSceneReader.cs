@@ -207,17 +207,12 @@ public static class GlbSceneReader
                             ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
                             : null;
 
-                        int mode = prim.TryGetProperty("mode", out var modeProperty) ? modeProperty.GetInt32() : 4;
-                        SceneTopology topology = mode switch
-                        {
-                            0 => SceneTopology.Points,
-                            1 => SceneTopology.Lines,
-                            4 => SceneTopology.Triangles,
-                            _ => throw new NotSupportedException($"GLB primitive mode {mode} is unsupported."),
-                        };
-                        int groupSize = mode == 4 ? 3 : mode == 1 ? 2 : 1;
-                        if (indices.Count % groupSize != 0 || indices.Any(index => (uint)index >= positions.Count))
+                        int mode = 4;
+                        if (prim.TryGetProperty("mode", out var modeProperty) && !TryGetGltfInt(modeProperty, out mode))
+                            throw new InvalidDataException("GLB primitive mode must be a 32-bit integer.");
+                        if (indices.Any(index => (uint)index >= positions.Count))
                             throw new InvalidDataException("GLB primitive indices are invalid.");
+                        var (topology, expandedIndices) = ExpandPrimitive(mode, indices);
                         if (normals is not null && normals.Count != positions.Count)
                             throw new InvalidDataException("GLB normal and position counts differ.");
                         geometryId = doc.Geometries.Count;
@@ -226,7 +221,7 @@ public static class GlbSceneReader
                             Id = geometryId.Value,
                             Topology = topology,
                             Vertices = positions,
-                            Indices = indices,
+                            Indices = expandedIndices,
                             Normals = normals,
                             UVs = uvs
                         });
@@ -313,6 +308,47 @@ public static class GlbSceneReader
         return doc;
     }
 
+    private static (SceneTopology Topology, List<int> Indices) ExpandPrimitive(int mode, List<int> indices)
+    {
+        int count = indices.Count;
+        if (mode is 0 or 1 or 4)
+        {
+            int group = mode == 4 ? 3 : mode == 1 ? 2 : 1;
+            if (count % group != 0) throw new InvalidDataException("GLB primitive indices are invalid.");
+            return (mode == 4 ? SceneTopology.Triangles : mode == 1 ? SceneTopology.Lines : SceneTopology.Points, indices);
+        }
+
+        if (mode is 2 or 3)
+        {
+            if (count < 2) throw new InvalidDataException("A GLB line loop or strip needs at least two vertices.");
+            int segmentCount = mode == 2 ? count : count - 1;
+            var segments = new List<int>(checked(2 * segmentCount));
+            for (int i = 0; i < segmentCount; i++)
+            {
+                segments.Add(indices[i]);
+                segments.Add(indices[(i + 1) % count]);
+            }
+            return (SceneTopology.Lines, segments);
+        }
+
+        if (mode is 5 or 6)
+        {
+            if (count < 3) throw new InvalidDataException("A GLB triangle strip or fan needs at least three vertices.");
+            var triangles = new List<int>(checked(3 * (count - 2)));
+            for (int i = 2; i < count; i++)
+            {
+                // Strips alternate the first two corners; fans reuse the first vertex.
+                bool reverse = mode == 5 && (i & 1) != 0;
+                triangles.Add(indices[mode == 6 ? 0 : reverse ? i - 1 : i - 2]);
+                triangles.Add(indices[reverse ? i - 2 : i - 1]);
+                triangles.Add(indices[i]);
+            }
+            return (SceneTopology.Triangles, triangles);
+        }
+
+        throw new NotSupportedException($"GLB primitive mode {mode} is unsupported.");
+    }
+
     // The sRGB byte of a linear channel: the standard sRGB transfer function, then the nearest byte.
     private static byte Srgb(double linear)
     {
@@ -389,10 +425,10 @@ public static class GlbSceneReader
         if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB texture coordinate accessor is missing.");
         var accessor = accessors[index];
         // Unsupported optional UV representations did not prevent geometry import before.
-        if (accessor.TryGetProperty("sparse", out _) || accessor.GetProperty("type").GetString() != "VEC2") return null;
+        if (accessor.GetProperty("type").GetString() != "VEC2") return null;
 
         bool normalized = accessor.TryGetProperty("normalized", out var norm) && norm.GetBoolean();
-        int size = accessor.GetProperty("componentType").GetInt32() switch
+        int size = ReadGltfInt(accessor.GetProperty("componentType"), "componentType") switch
         {
             5126 when !normalized => 4,
             5121 when normalized => 1,
@@ -401,23 +437,64 @@ public static class GlbSceneReader
         };
         if (size == 0) return null;
 
-        int count = accessor.GetProperty("count").GetInt32();
+        int count = ReadGltfInt(accessor.GetProperty("count"), "count");
         if (count != positionCount)
             throw new InvalidDataException("GLB texture coordinate and position counts differ.");
-        if (!accessor.TryGetProperty("bufferView", out _))
-            return Enumerable.Repeat(new Vector2d(0, 1), count).ToList();
-
-        var (offset, _, stride) = GetRange(accessor, views, data.Length, size * 2);
         var uvs = new List<Vector2d>(count);
-        for (int i = 0; i < count; i++, offset += stride)
+        if (accessor.TryGetProperty("bufferView", out _))
         {
-            var bytes = data.AsSpan(offset, size * 2);
+            var (offset, _, stride) = GetRange(accessor, views, data.Length, size * 2);
+            for (int i = 0; i < count; i++, offset += stride)
+                uvs.Add(ReadUv(data.AsSpan(offset, size * 2), size));
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+                uvs.Add(new Vector2d(0, 1));
+        }
+
+        if (accessor.TryGetProperty("sparse", out var sparse))
+        {
+            int n = ReadGltfInt(sparse.GetProperty("count"), "sparse.count");
+            if (n <= 0 || n > count)
+                throw new InvalidDataException("GLB sparse texture coordinate count is outside its accessor.");
+
+            var indices = sparse.GetProperty("indices");
+            var values = sparse.GetProperty("values");
+            int indexSize = ReadGltfInt(indices.GetProperty("componentType"), "sparse.indices.componentType") switch
+            {
+                5121 => 1,
+                5123 => 2,
+                5125 => 4,
+                _ => throw new InvalidDataException("GLB sparse texture coordinate indices must be unsigned integers."),
+            };
+            int indicesOffset = GetRange(indices, views, data.Length, indexSize, n).Offset;
+            int valuesOffset = GetRange(values, views, data.Length, size * 2, n).Offset;
+            int previous = -1;
+            for (int i = 0; i < n; i++, indicesOffset += indexSize, valuesOffset += size * 2)
+            {
+                var bytes = data.AsSpan(indicesOffset, indexSize);
+                uint vertex = indexSize switch
+                {
+                    1 => bytes[0],
+                    2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
+                    _ => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
+                };
+                if (vertex >= (uint)count || (int)vertex <= previous)
+                    throw new InvalidDataException("GLB sparse texture coordinate indices must increase within the accessor.");
+                uvs[(int)vertex] = ReadUv(data.AsSpan(valuesOffset, size * 2), size);
+                previous = (int)vertex;
+            }
+        }
+        return uvs;
+
+        static Vector2d ReadUv(ReadOnlySpan<byte> bytes, int size)
+        {
             double u = ReadComponent(bytes, size), v = ReadComponent(bytes[size..], size);
             if (!double.IsFinite(u) || !double.IsFinite(v))
                 throw new InvalidDataException("A GLB texture coordinate is outside the finite range.");
-            uvs.Add(new Vector2d(u, 1 - v));
+            return new Vector2d(u, 1 - v);
         }
-        return uvs;
 
         static double ReadComponent(ReadOnlySpan<byte> bytes, int size) => size switch
         {
@@ -451,7 +528,7 @@ public static class GlbSceneReader
                 !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
                 (info.TryGetProperty("extensions", out var extensions) && extensions.ValueKind == JsonValueKind.Object &&
                     extensions.TryGetProperty("KHR_texture_transform", out _)) ||
-                (info.TryGetProperty("texCoord", out var coord) && (!TryGetTextureInt(coord, out int channel) || channel != 0)) ||
+                (info.TryGetProperty("texCoord", out var coord) && (!TryGetGltfInt(coord, out int channel) || channel != 0)) ||
                 !TryGetIndex(info, "index", textures.Length, out int textureIndex))
                 continue;
 
@@ -523,24 +600,24 @@ public static class GlbSceneReader
 
     private static bool UsesRepeat(JsonElement sampler) =>
         sampler.ValueKind == JsonValueKind.Object &&
-        (!sampler.TryGetProperty("wrapS", out var wrapS) || (TryGetTextureInt(wrapS, out int s) && s == 10497)) &&
-        (!sampler.TryGetProperty("wrapT", out var wrapT) || (TryGetTextureInt(wrapT, out int t) && t == 10497));
+        (!sampler.TryGetProperty("wrapS", out var wrapS) || (TryGetGltfInt(wrapS, out int s) && s == 10497)) &&
+        (!sampler.TryGetProperty("wrapT", out var wrapT) || (TryGetGltfInt(wrapT, out int t) && t == 10497));
 
     private static bool TryGetIndex(JsonElement owner, string property, int count, out int index)
     {
         index = 0;
         return owner.ValueKind == JsonValueKind.Object && owner.TryGetProperty(property, out var token) &&
-            TryGetTextureInt(token, out index) && (uint)index < count;
+            TryGetGltfInt(token, out index) && (uint)index < count;
     }
 
-    private static bool TryGetTextureInt(JsonElement token, out int value)
+    private static bool TryGetGltfInt(JsonElement token, out int value)
     {
         value = 0;
         if (token.ValueKind != JsonValueKind.Number) return false;
         if (token.TryGetInt32(out value)) return true;
 
         // glTF integers may use fractions of zero and exponent notation. Work with decimal digits
-        // so values very close to an integer cannot round into a valid texture index or byte range.
+        // so fractional values cannot round into a valid integer.
         var raw = token.GetRawText().AsSpan();
         bool negative = raw[0] == '-';
         if (negative) raw = raw[1..];
@@ -586,9 +663,9 @@ public static class GlbSceneReader
         var view = views[viewIndex];
         int offset = 0;
         if (view.ValueKind != JsonValueKind.Object ||
-            !view.TryGetProperty("buffer", out var buffer) || !TryGetTextureInt(buffer, out int bufferIndex) || bufferIndex != 0 ||
-            (view.TryGetProperty("byteOffset", out var start) && !TryGetTextureInt(start, out offset)) ||
-            !view.TryGetProperty("byteLength", out var size) || !TryGetTextureInt(size, out int length) ||
+            !view.TryGetProperty("buffer", out var buffer) || !TryGetGltfInt(buffer, out int bufferIndex) || bufferIndex != 0 ||
+            (view.TryGetProperty("byteOffset", out var start) && !TryGetGltfInt(start, out offset)) ||
+            !view.TryGetProperty("byteLength", out var size) || !TryGetGltfInt(size, out int length) ||
             offset < 0 || length <= 0 || (long)offset + length > data.Length)
             return null;
 
@@ -631,19 +708,29 @@ public static class GlbSceneReader
         return accessor;
     }
 
-    private static (int Offset, int Count, int Stride) GetRange(JsonElement accessor, JsonElement[] views, int length, int size)
+    private static int ReadGltfInt(JsonElement token, string property)
     {
-        int viewIndex = accessor.GetProperty("bufferView").GetInt32();
+        if (TryGetGltfInt(token, out int value)) return value;
+        throw new InvalidDataException($"GLB {property} must be a 32-bit integer.");
+    }
+
+    private static (int Offset, int Count, int Stride) GetRange(JsonElement accessor, JsonElement[] views, int length, int size,
+        int? sparseCount = null)
+    {
+        int viewIndex = ReadGltfInt(accessor.GetProperty("bufferView"), "bufferView");
         if ((uint)viewIndex >= views.Length) throw new InvalidDataException("A GLB buffer view is missing.");
         var view = views[viewIndex];
-        if (view.GetProperty("buffer").GetInt32() != 0)
+        if (ReadGltfInt(view.GetProperty("buffer"), "buffer") != 0)
             throw new NotSupportedException("GLB accessors must reference the embedded buffer.");
 
-        int start = view.TryGetProperty("byteOffset", out var viewOffset) ? viewOffset.GetInt32() : 0;
-        int viewLength = view.GetProperty("byteLength").GetInt32();
-        int offset = accessor.TryGetProperty("byteOffset", out var accessorOffset) ? accessorOffset.GetInt32() : 0;
-        int count = accessor.GetProperty("count").GetInt32();
-        int stride = view.TryGetProperty("byteStride", out var viewStride) ? viewStride.GetInt32() : size;
+        int start = view.TryGetProperty("byteOffset", out var viewOffset) ? ReadGltfInt(viewOffset, "bufferView.byteOffset") : 0;
+        int viewLength = ReadGltfInt(view.GetProperty("byteLength"), "bufferView.byteLength");
+        int offset = accessor.TryGetProperty("byteOffset", out var accessorOffset) ? ReadGltfInt(accessorOffset, "byteOffset") : 0;
+        int count = sparseCount ?? ReadGltfInt(accessor.GetProperty("count"), "count");
+        bool hasStride = view.TryGetProperty("byteStride", out var viewStride);
+        if (sparseCount.HasValue && (hasStride || view.TryGetProperty("target", out _)))
+            throw new InvalidDataException("GLB sparse accessor views must be tightly packed and have no buffer target.");
+        int stride = hasStride ? ReadGltfInt(viewStride, "bufferView.byteStride") : size;
         if (start < 0 || viewLength < 0 || (long)start + viewLength > length || offset < 0 || count < 0 || stride < size
             || offset + (count == 0 ? 0L : (long)(count - 1) * stride + size) > viewLength)
         {
