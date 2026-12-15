@@ -103,7 +103,7 @@ public class GlbSparseTextureCoordinateTests
         int width = componentType == 5121 ? 1 : componentType == 5123 ? 2 : 4;
         int slotWidth = slotType == 5121 ? 1 : slotType == 5123 ? 2 : 4;
         string baseView = denseBase ? ""","bufferView":1,"byteOffset":4""" : "";
-        string json = $$"""
+        string json = $$$"""
             {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
              "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
              "buffers":[{"byteLength":128}],
