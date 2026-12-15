@@ -521,6 +521,7 @@ public static class GlbSceneReader
         var opaqueImages = new Dictionary<SceneTexture, SceneTexture?>();
         var addedTextures = new HashSet<SceneTexture>();
         var resolvedMaterials = new HashSet<int>();
+        var textureTransforms = new Dictionary<int, TextureTransform>();
 
         foreach (var instance in doc.Instances)
         {
@@ -528,9 +529,7 @@ public static class GlbSceneReader
                 !resolvedMaterials.Add(mid)) continue;
             if (!materials[mid].TryGetProperty("pbrMetallicRoughness", out var pbr) ||
                 !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
-                (info.TryGetProperty("extensions", out var extensions) && extensions.ValueKind == JsonValueKind.Object &&
-                    extensions.TryGetProperty("KHR_texture_transform", out _)) ||
-                (info.TryGetProperty("texCoord", out var coord) && (!TryGetGltfInt(coord, out int channel) || channel != 0)) ||
+                !TryGetUv0Transform(info, out var transform) ||
                 !TryGetIndex(info, "index", textures.Length, out int textureIndex))
                 continue;
 
@@ -567,15 +566,32 @@ public static class GlbSceneReader
                 doc.Textures.Add(sceneTexture);
             }
             doc.Materials[mid].TextureId = sceneTexture.Id;
+            if (transform.HasValue) textureTransforms.Add(mid, transform.Value);
         }
 
         // The same source material can also be used by a primitive with no representable UV0.
         // Keep its tint on that geometry, but don't bind an image the scene writer cannot sample.
         var untexturedVariants = new Dictionary<int, int>();
+        var transformedGeometries = new Dictionary<int, bool>();
         foreach (var instance in doc.Instances)
         {
-            if (instance.MaterialId is not int mid || doc.Geometries[instance.GeometryId].UVs is not null ||
-                doc.Materials[mid].TextureId is null) continue;
+            if (instance.MaterialId is not int mid || doc.Materials[mid].TextureId is null) continue;
+            var geometry = doc.Geometries[instance.GeometryId];
+            if (geometry.UVs is { } uvs)
+            {
+                if (!textureTransforms.TryGetValue(mid, out var transform)) continue;
+                // A primitive has one material, but its geometry may be shared by many nodes.
+                if (!transformedGeometries.TryGetValue(geometry.Id, out bool transformed))
+                {
+                    if (transform.Bake(uvs) is { } baked)
+                    {
+                        geometry.UVs = baked;
+                        transformed = true;
+                    }
+                    transformedGeometries.Add(geometry.Id, transformed);
+                }
+                if (transformed) continue;
+            }
             if (!untexturedVariants.TryGetValue(mid, out int fallbackId))
             {
                 var source = doc.Materials[mid];
@@ -591,6 +607,70 @@ public static class GlbSceneReader
                 untexturedVariants.Add(mid, fallbackId);
             }
             instance.MaterialId = fallbackId;
+        }
+    }
+
+    private static bool TryGetUv0Transform(JsonElement info, out TextureTransform? transform)
+    {
+        transform = null;
+        bool hasChannel = info.TryGetProperty("texCoord", out var channel);
+        if (info.TryGetProperty("extensions", out var extensions) && extensions.ValueKind == JsonValueKind.Object &&
+            extensions.TryGetProperty("KHR_texture_transform", out var extension))
+        {
+            if (extension.ValueKind != JsonValueKind.Object ||
+                !TryReadPair(extension, "offset", new Vector2d(0, 0), out var offset) ||
+                !TryReadPair(extension, "scale", new Vector2d(1, 1), out var scale))
+                return false;
+
+            double rotation = 0;
+            if (extension.TryGetProperty("rotation", out var angle) && !TryReadFinite(angle, out rotation))
+                return false;
+            if (extension.TryGetProperty("texCoord", out var channelOverride))
+            {
+                hasChannel = true;
+                channel = channelOverride;
+            }
+            if (offset != new Vector2d(0, 0) || scale != new Vector2d(1, 1) || rotation != 0)
+                transform = new TextureTransform(offset, scale, Math.Cos(rotation), Math.Sin(rotation));
+        }
+        return !hasChannel || (TryGetGltfInt(channel, out int index) && index == 0);
+
+        static bool TryReadPair(JsonElement extension, string name, Vector2d fallback, out Vector2d pair)
+        {
+            pair = fallback;
+            if (!extension.TryGetProperty(name, out var value)) return true;
+            if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 2 ||
+                !TryReadFinite(value[0], out double x) || !TryReadFinite(value[1], out double y))
+                return false;
+            pair = new Vector2d(x, y);
+            return true;
+        }
+
+        static bool TryReadFinite(JsonElement token, out double result)
+        {
+            result = 0;
+            return token.ValueKind == JsonValueKind.Number && token.TryGetDouble(out result) && double.IsFinite(result);
+        }
+    }
+
+    private readonly record struct TextureTransform(Vector2d Offset, Vector2d Scale, double Cos, double Sin)
+    {
+        public Vector2d[]? Bake(IReadOnlyList<Vector2d> uvs)
+        {
+            var baked = new Vector2d[uvs.Count];
+            for (int i = 0; i < baked.Length; i++)
+            {
+                // Apply the transform in glTF's top-origin coordinates, then return to IOScene's bottom origin.
+                double u = uvs[i].X * Scale.X;
+                double v = (1 - uvs[i].Y) * Scale.Y;
+                // Match the Khronos reference sample's rotation in this top-origin space.
+                // The opposite signs in the README's GLSL example are tracked in glTF #1563.
+                double x = Offset.X + (Cos * u + Sin * v);
+                double y = 1 - (Offset.Y + (-Sin * u + Cos * v));
+                if (!double.IsFinite(x) || !double.IsFinite(y)) return null;
+                baked[i] = new Vector2d(x, y);
+            }
+            return baked;
         }
     }
 
