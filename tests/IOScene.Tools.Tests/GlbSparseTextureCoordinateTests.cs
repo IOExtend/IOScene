@@ -46,6 +46,51 @@ public class GlbSparseTextureCoordinateTests
         Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_AppliesSparsePositionsAndNormals(bool densePositionBase)
+    {
+        string baseView = densePositionBase ? ""","bufferView":0""" : "";
+        string json = $$$"""
+            {"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+             "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1}}]}],
+             "buffers":[{"byteLength":104}],
+             "bufferViews":[{"buffer":0,"byteLength":36,"target":34962},
+                {"buffer":0,"byteOffset":36,"byteLength":2},
+                {"buffer":0,"byteOffset":40,"byteLength":24},
+                {"buffer":0,"byteOffset":64,"byteLength":3},
+                {"buffer":0,"byteOffset":68,"byteLength":36}],
+             "accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,3,0]{{{baseView}}},
+                "sparse":{"count":2,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":2}} },
+                {"componentType":5126,"count":3,"type":"VEC3",
+                "sparse":{"count":3,"indices":{"bufferView":3,"componentType":5121},"values":{"bufferView":4}} }]}
+            """;
+        byte[] bin = new byte[104];
+        using (var writer = new BinaryWriter(new MemoryStream(bin, writable: true)))
+        {
+            writer.Write(densePositionBase ? 1f : 0f);
+            writer.BaseStream.Position = 36;
+            writer.Write((byte)1);
+            writer.Write((byte)2);
+            writer.BaseStream.Position = 40;
+            foreach (float component in new float[] { 2, 0, 0, 0, 3, 0 })
+                writer.Write(component);
+            writer.BaseStream.Position = 64;
+            writer.Write(new byte[] { 0, 1, 2, 0 });
+            foreach (float component in new float[] { 0, 0, 1, 0, 0, 1, 0, 0, 1 })
+                writer.Write(component);
+        }
+
+        using var input = BuildGlb(json, bin);
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var mesh = Assert.Single(scene.Geometries);
+        Assert.Equal(new[] { new Vector3d(densePositionBase ? 1 : 0, 0, 0), new(2, 0, 0), new(0, 3, 0) },
+            mesh.Vertices);
+        Assert.Equal(new[] { new Vector3d(0, 0, 1), new(0, 0, 1), new(0, 0, 1) }, mesh.Normals);
+    }
+
     private static MemoryStream MakeGlb(int indexType, int componentType, bool denseBase, int lastIndex = 2,
         string? encodedSparseCount = null)
     {
@@ -74,8 +119,6 @@ public class GlbSparseTextureCoordinateTests
                  "sparse":{"count":{{{encodedSparseCount ?? "2"}}},"indices":{"bufferView":{{{Number(1)}}},"byteOffset":{{{Number(4)}}},"componentType":{{{Number(indexType)}}}},
                            "values":{"bufferView":{{{Number(2)}}},"byteOffset":{{{Number(4)}}}} } }]}
             """;
-        byte[] jsonBytes = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) & ~3));
-
         var bin = new byte[size];
         using (var writer = new BinaryWriter(new MemoryStream(bin, writable: true)))
         {
@@ -112,6 +155,12 @@ public class GlbSparseTextureCoordinateTests
             }
         }
 
+        return BuildGlb(json, bin);
+    }
+
+    private static MemoryStream BuildGlb(string json, byte[] bin)
+    {
+        byte[] jsonBytes = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) & ~3));
         var glb = new MemoryStream();
         using (var writer = new BinaryWriter(glb, Encoding.UTF8, leaveOpen: true))
         {
