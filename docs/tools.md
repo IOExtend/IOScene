@@ -28,7 +28,8 @@ the roughness and metallic factors, clamped to 0 to 1; a material without a fact
 It also imports the `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 sparse replacements over a dense base or implicit zeros. It converts the vertical origin to IOScene's bottom origin.
 Float32 positions and normals also support sparse replacements over a dense base or implicit zeros. An implicit
-position or normal accessor can expand to at most 256 MiB of scene vectors. The primitive index accessor requires dense data.
+position or normal accessor can expand to at most 256 MiB of scene vectors. Unsigned primitive indices likewise
+support sparse replacements over dense data or implicit zeros, with a 256 MiB limit on an implicit decoded index list.
 Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
 The base colour defaults to opaque white when the material has no base colour factor or the primitive specifies no material.
