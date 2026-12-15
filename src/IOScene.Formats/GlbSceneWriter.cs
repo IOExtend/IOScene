@@ -191,10 +191,10 @@ public static class GlbSceneWriter
             accessor["max"] = Numbers(bounds.Max.X, bounds.Max.Y, bounds.Max.Z);
 
             int? normal = null;
-            if (geometry.Normals is { } normals && normals.All(value => value.LengthSquared > 1e-24 && double.IsFinite(value.LengthSquared)))
+            if (geometry.Normals is { } normals && normals.All(value => value != Vector3d.Zero))
             {
                 start = binary.BaseStream.Position;
-                foreach (var value in normals) WriteVector(value.Normalized());
+                foreach (var value in normals) WriteVector(UnitNormal(value));
                 normal = Accessor(start, normals.Count, "VEC3", 5126, 34962);
             }
             int? indices = null;
@@ -205,6 +205,18 @@ public static class GlbSceneWriter
                 indices = Accessor(start, geometry.Indices.Count, "SCALAR", 5125, 34963);
             }
             return new(position, normal, indices);
+        }
+
+        private static Vector3d UnitNormal(Vector3d normal)
+        {
+            double squaredLength = normal.LengthSquared;
+            if (squaredLength > 1e-24 && double.IsFinite(squaredLength))
+                return normal.Normalized();
+
+            // The scene already validates finite components; recover the direction of nonzero vectors
+            // whose squared length overflowed or is too small for the ordinary normalization path.
+            double scale = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
+            return (normal / scale).Normalized();
         }
 
         private int GetUvs(SceneGeometry geometry, double scaleX, double scaleY)
