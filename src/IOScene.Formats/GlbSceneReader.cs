@@ -188,10 +188,15 @@ public static class GlbSceneReader
                     }
                     else
                     {
+                        int mode = 4;
+                        if (prim.TryGetProperty("mode", out var modeProperty) && !TryGetGltfInt(modeProperty, out mode))
+                            throw new InvalidDataException("GLB primitive mode must be a 32-bit integer.");
+
                         List<int> indices;
                         if (prim.TryGetProperty("indices", out var indAccIdx))
                         {
-                            indices = ReadIndicesAccessor(indAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
+                            int indexAccessor = ReadGltfInt(indAccIdx, "primitive.indices");
+                            indices = ReadIndicesAccessor(indexAccessor, accessors, bufferViews, binBuffer, mode);
                         }
                         else
                         {
@@ -209,9 +214,6 @@ public static class GlbSceneReader
                             ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
                             : null;
 
-                        int mode = 4;
-                        if (prim.TryGetProperty("mode", out var modeProperty) && !TryGetGltfInt(modeProperty, out mode))
-                            throw new InvalidDataException("GLB primitive mode must be a 32-bit integer.");
                         if (indices.Any(index => (uint)index >= positions.Count))
                             throw new InvalidDataException("GLB primitive indices are invalid.");
                         var (topology, expandedIndices) = ExpandPrimitive(mode, indices);
@@ -328,8 +330,9 @@ public static class GlbSceneReader
         if (mode is 2 or 3)
         {
             if (count < 2) throw new InvalidDataException("A GLB line loop or strip needs at least two vertices.");
-            int segmentCount = mode == 2 ? count : count - 1;
-            var segments = new List<int>(checked(2 * segmentCount));
+            int expandedCount = checked((int)ExpandedIndexCount(mode, count));
+            int segmentCount = expandedCount / 2;
+            var segments = new List<int>(expandedCount);
             for (int i = 0; i < segmentCount; i++)
             {
                 segments.Add(indices[i]);
@@ -341,7 +344,7 @@ public static class GlbSceneReader
         if (mode is 5 or 6)
         {
             if (count < 3) throw new InvalidDataException("A GLB triangle strip or fan needs at least three vertices.");
-            var triangles = new List<int>(checked(3 * (count - 2)));
+            var triangles = new List<int>(checked((int)ExpandedIndexCount(mode, count)));
             for (int i = 2; i < count; i++)
             {
                 // Strips alternate the first two corners; fans reuse the first vertex.
@@ -354,6 +357,23 @@ public static class GlbSceneReader
         }
 
         throw new NotSupportedException($"GLB primitive mode {mode} is unsupported.");
+    }
+
+    private static long ExpandedIndexCount(int mode, int count) => mode switch
+    {
+        2 => 2L * count,
+        3 => 2L * Math.Max(0, count - 1),
+        5 or 6 => 3L * Math.Max(0, count - 2),
+        _ => 0,
+    };
+
+    private static void CheckImplicitIndexBudget(int mode, int count)
+    {
+        // Connected primitives keep the decoded list while building the explicit one.
+        const int maxImplicitBytes = 256 * 1024 * 1024;
+        long indexCount = count + ExpandedIndexCount(mode, count);
+        if (indexCount > maxImplicitBytes / sizeof(int))
+            throw new InvalidDataException("GLB implicit primitive indices exceed the decoded size limit.");
     }
 
     // The sRGB byte of a linear channel: the standard sRGB transfer function, then the nearest byte.
@@ -745,7 +765,8 @@ public static class GlbSceneReader
         return new SceneTexture { MimeType = mime.GetString()!, Data = data.AsSpan(offset, length).ToArray() };
     }
 
-    private static List<int> ReadIndicesAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data)
+    private static List<int> ReadIndicesAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
+        int mode)
     {
         var accessor = GetAccessor(accessors, index, "SCALAR");
         int size = ReadGltfInt(accessor.GetProperty("componentType"), "componentType") switch
@@ -761,9 +782,7 @@ public static class GlbSceneReader
         var (offset, _, stride) = hasBase || !hasSparse ? GetRange(accessor, views, data.Length, size) : default;
         var replacements = hasSparse ? SparseReplacements(sparse, views, data, count, size) : null;
         // Unlike a dense accessor, implicit zeros are not bounded by a buffer range.
-        const int maxImplicitBytes = 256 * 1024 * 1024;
-        if (!hasBase && count > maxImplicitBytes / sizeof(int))
-            throw new InvalidDataException("GLB implicit primitive index accessor exceeds the decoded size limit.");
+        if (!hasBase) CheckImplicitIndexBudget(mode, count);
 
         var indices = new List<int>(count);
         if (replacements is null)
@@ -792,12 +811,13 @@ public static class GlbSceneReader
 
         static int ReadIndex(ReadOnlySpan<byte> bytes)
         {
-            uint value = bytes.Length switch
+            (uint value, uint reserved) = bytes.Length switch
             {
-                1 => bytes[0],
-                2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
-                _ => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
+                1 => (bytes[0], byte.MaxValue),
+                2 => (BinaryPrimitives.ReadUInt16LittleEndian(bytes), ushort.MaxValue),
+                _ => (BinaryPrimitives.ReadUInt32LittleEndian(bytes), uint.MaxValue),
             };
+            if (value == reserved) throw new InvalidDataException("A GLB index uses a reserved maximum value.");
             if (value > int.MaxValue) throw new InvalidDataException("A GLB index exceeds the supported range.");
             return (int)value;
         }
