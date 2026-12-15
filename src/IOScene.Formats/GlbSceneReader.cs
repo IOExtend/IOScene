@@ -8,8 +8,8 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports standard glTF 2.0 Binary (.glb) files into a scene with one model: one geometry per
 /// mesh primitive, one element per node that draws a mesh, and one instance per primitive of that node, with the
-/// node's world transform converted from glTF's Y-up to the scene's Z-up. The first dense texture coordinate
-/// set is converted from glTF's top origin to the scene's bottom origin.
+/// node's world transform converted from glTF's Y-up to the scene's Z-up. Positions, normals and the first texture
+/// coordinate set support sparse replacements. The UV origin is converted from glTF's top to the scene's bottom.
 /// </summary>
 public static class GlbSceneReader
 {
@@ -404,21 +404,34 @@ public static class GlbSceneReader
 
     private static List<Vector3d> ReadVec3Accessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data)
     {
-        var accessor = GetAccessor(accessors, index, "VEC3");
+        const int elementSize = 12;
+        var accessor = GetAccessor(accessors, index, "VEC3", allowSparse: true);
         if (accessor.GetProperty("componentType").GetInt32() != 5126)
             throw new NotSupportedException("GLB positions and normals must be float32.");
-        var (offset, count, stride) = GetRange(accessor, views, data.Length, 12);
+
+        bool hasSparse = accessor.TryGetProperty("sparse", out var sparse);
+        bool hasBase = accessor.TryGetProperty("bufferView", out _);
+        int count = ReadGltfInt(accessor.GetProperty("count"), "count");
+        if (count <= 0 || count > Array.MaxLength)
+            throw new InvalidDataException("GLB vertex count is outside the supported range.");
+        var (offset, _, stride) = hasBase || !hasSparse ? GetRange(accessor, views, data.Length, elementSize) : default;
         var vertices = new List<Vector3d>(count);
         for (int i = 0; i < count; i++, offset += stride)
+            vertices.Add(hasBase ? ReadVec3(data.AsSpan(offset, elementSize)) : Vector3d.Zero);
+
+        if (hasSparse)
+            foreach (var (vertex, valueOffset) in SparseReplacements(sparse, views, data, count, elementSize))
+                vertices[vertex] = ReadVec3(data.AsSpan(valueOffset, elementSize));
+        return vertices;
+
+        static Vector3d ReadVec3(ReadOnlySpan<byte> bytes)
         {
-            var bytes = data.AsSpan(offset, 12);
             var point = new Vector3d(BinaryPrimitives.ReadSingleLittleEndian(bytes),
                 BinaryPrimitives.ReadSingleLittleEndian(bytes[4..]), BinaryPrimitives.ReadSingleLittleEndian(bytes[8..]));
             if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z))
                 throw new InvalidDataException("A GLB vertex component is outside the finite range.");
-            vertices.Add(point);
+            return point;
         }
-        return vertices;
     }
 
     private static List<Vector2d>? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
@@ -456,38 +469,8 @@ public static class GlbSceneReader
         }
 
         if (accessor.TryGetProperty("sparse", out var sparse))
-        {
-            int n = ReadGltfInt(sparse.GetProperty("count"), "sparse.count");
-            if (n <= 0 || n > count)
-                throw new InvalidDataException("GLB sparse texture coordinate count is outside its accessor.");
-
-            var indices = sparse.GetProperty("indices");
-            var values = sparse.GetProperty("values");
-            int indexSize = ReadGltfInt(indices.GetProperty("componentType"), "sparse.indices.componentType") switch
-            {
-                5121 => 1,
-                5123 => 2,
-                5125 => 4,
-                _ => throw new InvalidDataException("GLB sparse texture coordinate indices must be unsigned integers."),
-            };
-            int indicesOffset = GetRange(indices, views, data.Length, indexSize, n).Offset;
-            int valuesOffset = GetRange(values, views, data.Length, size * 2, n).Offset;
-            int previous = -1;
-            for (int i = 0; i < n; i++, indicesOffset += indexSize, valuesOffset += size * 2)
-            {
-                var bytes = data.AsSpan(indicesOffset, indexSize);
-                uint vertex = indexSize switch
-                {
-                    1 => bytes[0],
-                    2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
-                    _ => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
-                };
-                if (vertex >= (uint)count || (int)vertex <= previous)
-                    throw new InvalidDataException("GLB sparse texture coordinate indices must increase within the accessor.");
-                uvs[(int)vertex] = ReadUv(data.AsSpan(valuesOffset, size * 2), size);
-                previous = (int)vertex;
-            }
-        }
+            foreach (var (vertex, valueOffset) in SparseReplacements(sparse, views, data, count, size * 2))
+                uvs[vertex] = ReadUv(data.AsSpan(valueOffset, size * 2), size);
         return uvs;
 
         static Vector2d ReadUv(ReadOnlySpan<byte> bytes, int size)
@@ -699,12 +682,47 @@ public static class GlbSceneReader
         return indices;
     }
 
-    private static JsonElement GetAccessor(JsonElement[] accessors, int index, string shape)
+    private static IEnumerable<(int Vertex, int ValueOffset)> SparseReplacements(JsonElement sparse,
+        JsonElement[] views, byte[] data, int count, int elementSize)
+    {
+        int n = ReadGltfInt(sparse.GetProperty("count"), "sparse.count");
+        if (n <= 0 || n > count)
+            throw new InvalidDataException("GLB sparse accessor count is outside its accessor.");
+
+        var indices = sparse.GetProperty("indices");
+        var values = sparse.GetProperty("values");
+        int indexSize = ReadGltfInt(indices.GetProperty("componentType"), "sparse.indices.componentType") switch
+        {
+            5121 => 1,
+            5123 => 2,
+            5125 => 4,
+            _ => throw new InvalidDataException("GLB sparse accessor indices must be unsigned integers."),
+        };
+        int indicesOffset = GetRange(indices, views, data.Length, indexSize, n).Offset;
+        int valuesOffset = GetRange(values, views, data.Length, elementSize, n).Offset;
+        int previous = -1;
+        for (int i = 0; i < n; i++, indicesOffset += indexSize, valuesOffset += elementSize)
+        {
+            var bytes = data.AsSpan(indicesOffset, indexSize);
+            uint vertex = indexSize switch
+            {
+                1 => bytes[0],
+                2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
+                _ => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
+            };
+            if (vertex >= (uint)count || (int)vertex <= previous)
+                throw new InvalidDataException("GLB sparse accessor indices must increase within the accessor.");
+            yield return ((int)vertex, valuesOffset);
+            previous = (int)vertex;
+        }
+    }
+
+    private static JsonElement GetAccessor(JsonElement[] accessors, int index, string shape, bool allowSparse = false)
     {
         if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB accessor is missing.");
         var accessor = accessors[index];
-        if (accessor.GetProperty("type").GetString() != shape || accessor.TryGetProperty("sparse", out _))
-            throw new NotSupportedException($"Expected a non-sparse GLB accessor of type {shape}.");
+        if (accessor.GetProperty("type").GetString() != shape || (!allowSparse && accessor.TryGetProperty("sparse", out _)))
+            throw new NotSupportedException($"Expected a {(allowSparse ? "" : "non-sparse ")}GLB accessor of type {shape}.");
         return accessor;
     }
 
