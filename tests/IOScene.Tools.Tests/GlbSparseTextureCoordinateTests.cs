@@ -71,6 +71,75 @@ public class GlbSparseTextureCoordinateTests
         Assert.Contains("buffer view is missing", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(5121, 5121, false)]
+    [InlineData(5123, 5125, true)]
+    [InlineData(5125, 5123, false)]
+    public void Load_AppliesSparsePrimitiveIndices(int componentType, int slotType, bool denseBase)
+    {
+        using var input = MakeSparsePrimitiveGlb(componentType, slotType, denseBase);
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var expected = denseBase ? new[] { 3, 1, 2, 0, 2, 3 } : new[] { 0, 1, 2, 0, 2, 3 };
+        Assert.Equal(expected, Assert.Single(scene.Geometries).Indices);
+
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        output.Position = 0;
+        Assert.Equal(expected, Assert.Single(GlbSceneReader.Load(output).Geometries).Indices);
+    }
+
+    [Fact]
+    public void Load_RejectsSparsePrimitiveIndexOutsidePositions()
+    {
+        using var input = MakeSparsePrimitiveGlb(5123, 5121, false, lastValue: 4);
+        var error = Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
+        Assert.Contains("primitive indices", error.Message, StringComparison.Ordinal);
+    }
+
+    private static MemoryStream MakeSparsePrimitiveGlb(int componentType, int slotType, bool denseBase,
+        int lastValue = 3)
+    {
+        int width = componentType == 5121 ? 1 : componentType == 5123 ? 2 : 4;
+        int slotWidth = slotType == 5121 ? 1 : slotType == 5123 ? 2 : 4;
+        string baseView = denseBase ? ""","bufferView":1,"byteOffset":4""" : "";
+        string json = $$"""
+            {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+             "meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],
+             "buffers":[{"byteLength":128}],
+             "bufferViews":[{"buffer":0,"byteLength":48,"target":34962},
+                {"buffer":0,"byteOffset":48,"byteLength":{{{4 + 6 * width}}},"target":34963},
+                {"buffer":0,"byteOffset":76,"byteLength":{{{4 + 4 * slotWidth}}}},
+                {"buffer":0,"byteOffset":96,"byteLength":{{{4 + 4 * width}}}}],
+             "accessors":[{"componentType":5126,"count":4,"type":"VEC3","bufferView":0,
+                "min":[0,0,0],"max":[1,1,1]},
+                {"componentType":{{{componentType}}},"count":6,"type":"SCALAR"{{{baseView}}},
+                 "sparse":{"count":4,"indices":{"bufferView":2,"byteOffset":4,"componentType":{{{slotType}}}},
+                           "values":{"bufferView":3,"byteOffset":4} } }]}
+            """;
+        byte[] bin = new byte[128];
+        using (var writer = new BinaryWriter(new MemoryStream(bin, writable: true)))
+        {
+            foreach (float coordinate in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 })
+                writer.Write(coordinate);
+            writer.BaseStream.Position = 52;
+            for (int i = 0; i < 6; i++) WriteValue(denseBase && i != 3 ? 3 : 0, width);
+            writer.BaseStream.Position = 80;
+            foreach (int slot in new[] { 1, 2, 4, 5 }) WriteValue(slot, slotWidth);
+            writer.BaseStream.Position = 100;
+            foreach (int value in new[] { 1, 2, 2, lastValue }) WriteValue(value, width);
+
+            void WriteValue(int value, int size)
+            {
+                if (size == 1) writer.Write((byte)value);
+                else if (size == 2) writer.Write((ushort)value);
+                else writer.Write((uint)value);
+            }
+        }
+
+        return BuildGlb(json, bin);
+    }
+
     private static MemoryStream MakeSparseVectorsGlb(bool densePositionBase, string componentType, int valueView,
         float? firstX = null)
     {
