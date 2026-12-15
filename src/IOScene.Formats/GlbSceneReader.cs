@@ -205,7 +205,7 @@ public static class GlbSceneReader
                             normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
                         }
 
-                        List<Vector2d>? uvs = attrs.TryGetProperty("TEXCOORD_0", out var uvAccIdx)
+                        var uvs = attrs.TryGetProperty("TEXCOORD_0", out var uvAccIdx)
                             ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
                             : null;
 
@@ -307,6 +307,11 @@ public static class GlbSceneReader
         }
 
         ImportBaseColorTextures(doc, root, materialElements, bufferViews, binBuffer);
+        // Both the accessor reader and the texture bake produce owned arrays in glTF coordinates.
+        foreach (var geometry in doc.Geometries)
+            if (geometry.UVs is Vector2d[] uvs)
+                for (int i = 0; i < uvs.Length; i++)
+                    uvs[i] = new Vector2d(uvs[i].X, 1 - uvs[i].Y);
         return doc;
     }
 
@@ -421,7 +426,7 @@ public static class GlbSceneReader
         return vertices;
     }
 
-    private static List<Vector2d>? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
+    private static Vector2d[]? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
         int positionCount)
     {
         if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB texture coordinate accessor is missing.");
@@ -442,17 +447,12 @@ public static class GlbSceneReader
         int count = ReadGltfInt(accessor.GetProperty("count"), "count");
         if (count != positionCount)
             throw new InvalidDataException("GLB texture coordinate and position counts differ.");
-        var uvs = new List<Vector2d>(count);
+        var uvs = new Vector2d[count];
         if (accessor.TryGetProperty("bufferView", out _))
         {
             var (offset, _, stride) = GetRange(accessor, views, data.Length, size * 2);
             for (int i = 0; i < count; i++, offset += stride)
-                uvs.Add(ReadUv(data.AsSpan(offset, size * 2), size));
-        }
-        else
-        {
-            for (int i = 0; i < count; i++)
-                uvs.Add(new Vector2d(0, 1));
+                uvs[i] = ReadUv(data.AsSpan(offset, size * 2), size);
         }
 
         if (accessor.TryGetProperty("sparse", out var sparse))
@@ -495,7 +495,7 @@ public static class GlbSceneReader
             double u = ReadComponent(bytes, size), v = ReadComponent(bytes[size..], size);
             if (!double.IsFinite(u) || !double.IsFinite(v))
                 throw new InvalidDataException("A GLB texture coordinate is outside the finite range.");
-            return new Vector2d(u, 1 - v);
+            return new Vector2d(u, v);
         }
 
         static double ReadComponent(ReadOnlySpan<byte> bytes, int size) => size switch
@@ -613,27 +613,32 @@ public static class GlbSceneReader
     private static bool TryGetUv0Transform(JsonElement info, out TextureTransform? transform)
     {
         transform = null;
-        bool hasChannel = info.TryGetProperty("texCoord", out var channel);
-        if (info.TryGetProperty("extensions", out var extensions) && extensions.ValueKind == JsonValueKind.Object &&
-            extensions.TryGetProperty("KHR_texture_transform", out var extension))
-        {
-            if (extension.ValueKind != JsonValueKind.Object ||
-                !TryReadPair(extension, "offset", new Vector2d(0, 0), out var offset) ||
-                !TryReadPair(extension, "scale", new Vector2d(1, 1), out var scale))
-                return false;
+        bool coreUsesUv0 = !info.TryGetProperty("texCoord", out var channel) ||
+            (TryGetGltfInt(channel, out int coreChannel) && coreChannel == 0);
+        if (!info.TryGetProperty("extensions", out var extensions) || extensions.ValueKind != JsonValueKind.Object ||
+            !extensions.TryGetProperty("KHR_texture_transform", out var extension))
+            return coreUsesUv0;
 
-            double rotation = 0;
-            if (extension.TryGetProperty("rotation", out var angle) && !TryReadFinite(angle, out rotation))
-                return false;
-            if (extension.TryGetProperty("texCoord", out var channelOverride))
-            {
-                hasChannel = true;
-                channel = channelOverride;
-            }
-            if (offset != new Vector2d(0, 0) || scale != new Vector2d(1, 1) || rotation != 0)
-                transform = new TextureTransform(offset, scale, Math.Cos(rotation), Math.Sin(rotation));
+        if (extension.ValueKind != JsonValueKind.Object) return false;
+        if (extension.TryGetProperty("texCoord", out var channelOverride))
+        {
+            // An unsupported optional override can use the already transformed core coordinates.
+            if (!TryGetGltfInt(channelOverride, out int overrideIndex) || overrideIndex != 0) return coreUsesUv0;
         }
-        return !hasChannel || (TryGetGltfInt(channel, out int index) && index == 0);
+        else if (!coreUsesUv0)
+        {
+            return false;
+        }
+
+        if (!TryReadPair(extension, "offset", new Vector2d(0, 0), out var offset) ||
+            !TryReadPair(extension, "scale", new Vector2d(1, 1), out var scale))
+            return false;
+        double rotation = 0;
+        if (extension.TryGetProperty("rotation", out var angle) && !TryReadFinite(angle, out rotation))
+            return false;
+        if (offset != new Vector2d(0, 0) || scale != new Vector2d(1, 1) || rotation != 0)
+            transform = new TextureTransform(offset, scale, Math.Cos(rotation), Math.Sin(rotation));
+        return true;
 
         static bool TryReadPair(JsonElement extension, string name, Vector2d fallback, out Vector2d pair)
         {
@@ -660,13 +665,12 @@ public static class GlbSceneReader
             var baked = new Vector2d[uvs.Count];
             for (int i = 0; i < baked.Length; i++)
             {
-                // Apply the transform in glTF's top-origin coordinates, then return to IOScene's bottom origin.
                 double u = uvs[i].X * Scale.X;
-                double v = (1 - uvs[i].Y) * Scale.Y;
+                double v = uvs[i].Y * Scale.Y;
                 // Match the Khronos reference sample's rotation in this top-origin space.
                 // The opposite signs in the README's GLSL example are tracked in glTF #1563.
                 double x = Offset.X + (Cos * u + Sin * v);
-                double y = 1 - (Offset.Y + (-Sin * u + Cos * v));
+                double y = Offset.Y + (-Sin * u + Cos * v);
                 if (!double.IsFinite(x) || !double.IsFinite(y)) return null;
                 baked[i] = new Vector2d(x, y);
             }

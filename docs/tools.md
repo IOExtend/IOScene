@@ -33,7 +33,9 @@ The base colour defaults to opaque white when the material has no base colour fa
 For opaque materials, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
 original PNG bytes. If an opaque PNG cannot be processed, including images whose alpha processing would exceed
 256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.
-Optional `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into UV0.
+Optional `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into UV0
+before converting the UV origin. An unsupported optional coordinate override falls back to the core UV0 coordinates
+when the texture specifies them.
 External and data URIs, additional coordinate sets, other maps and clamp/mirror wrapping are not imported.
 It flattens the node placements into one model and imports all seven core primitive modes: points, lines,
 line loops and strips, triangles, triangle strips and fans. Loops, strips and fans are expanded into explicit

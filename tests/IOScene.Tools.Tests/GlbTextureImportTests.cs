@@ -60,8 +60,8 @@ public class GlbTextureImportTests
                 foreach (var m in root["materials"]!.AsArray())
                 {
                     var info = m!["pbrMetallicRoughness"]!["baseColorTexture"]!;
-                    if (option == "alternate UV") info["texCoord"] = 1;
-                    else info["extensions"] = new JsonObject { ["KHR_texture_transform"] = new JsonObject { ["rotation"] = 1, ["texCoord"] = 1 } };
+                    info["texCoord"] = 1;
+                    if (option != "alternate UV") info["extensions"] = new JsonObject { ["KHR_texture_transform"] = new JsonObject { ["rotation"] = 1, ["texCoord"] = 1 } };
                 }
                 foreach (var mesh in root["meshes"]!.AsArray())
                     foreach (var primitive in mesh!["primitives"]!.AsArray())
@@ -282,6 +282,53 @@ public class GlbTextureImportTests
         Assert.Equal(new Vector2d(0.25, 0.5), uv[2]);
         Assert.Equal(new Vector2d[] { new(0, 0), new(1, 0), new(0, 1) }, scene.Geometries[1].UVs);
         Assert.Empty(scene.Validate());
+    }
+
+    [Fact]
+    public void Load_BakesTextureTransformBeforeChangingUvOrigin()
+    {
+        const float nativeV = 1e-20f;
+        const double scale = 5e19;
+        byte[] glb = CreateSource("image/png", Convert.FromBase64String(Png));
+        int jsonLength = BinaryPrimitives.ReadInt32LittleEndian(glb.AsSpan(12));
+        var manifest = JsonNode.Parse(glb.AsSpan(20, jsonLength))!;
+        int accessorId = manifest["meshes"]![0]!["primitives"]![0]!["attributes"]!["TEXCOORD_0"]!.GetValue<int>();
+        var accessor = manifest["accessors"]![accessorId]!;
+        var view = manifest["bufferViews"]![accessor["bufferView"]!.GetValue<int>()]!;
+        int offset = 28 + jsonLength + (view["byteOffset"]?.GetValue<int>() ?? 0) +
+            (accessor["byteOffset"]?.GetValue<int>() ?? 0);
+        BinaryPrimitives.WriteSingleLittleEndian(glb.AsSpan(offset + 4), nativeV);
+        using var input = RewriteGlb(glb, root =>
+        {
+            root["extensionsUsed"] = new JsonArray("KHR_texture_transform");
+            root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["extensions"] =
+                new JsonObject { ["KHR_texture_transform"] = new JsonObject { ["scale"] = new JsonArray(1, scale) } };
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.NotNull(scene.Materials[0].TextureId);
+        Assert.Equal(1 - nativeV * scale, scene.Geometries[0].UVs![0].Y, 7);
+    }
+
+    [Fact]
+    public void Load_KeepsCoreUv0WhenOptionalTransformUsesUnsupportedUvSet()
+    {
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            root["extensionsUsed"] = new JsonArray("KHR_texture_transform");
+            var info = root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!;
+            info["texCoord"] = 0;
+            info["extensions"] = new JsonObject
+            {
+                ["KHR_texture_transform"] = new JsonObject { ["texCoord"] = 1, ["offset"] = new JsonArray(1, 0) },
+            };
+            var attributes = root["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+            attributes["TEXCOORD_1"] = attributes["TEXCOORD_0"]!.DeepClone();
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.NotNull(scene.Materials[0].TextureId);
+        Assert.Equal(new Vector2d[] { new(0, 0), new(1, 0), new(0, 1) }, scene.Geometries[0].UVs);
     }
 
     [Theory]
