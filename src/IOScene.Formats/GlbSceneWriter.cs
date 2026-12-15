@@ -209,9 +209,9 @@ public static class GlbSceneWriter
 
         private static Vector3d UnitNormal(Vector3d normal)
         {
-            double squaredLength = normal.LengthSquared;
-            if (squaredLength > 1e-24 && double.IsFinite(squaredLength))
-                return normal.Normalized();
+            double length = normal.Length;
+            if (length > 1e-12 && double.IsFinite(length))
+                return normal / length;
 
             // The scene already validates finite components; recover the direction of nonzero vectors
             // whose squared length overflowed or is too small for the ordinary normalization path.

@@ -101,6 +101,24 @@ public class GlbSceneWriterTests
     }
 
     [Fact]
+    public void Write_PreservesNormalWhenLengthRoundsToTheNormalizationThreshold()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Geometries[0].Normals = [new(1e-12, 1e-20, 0), Vector3d.UnitZ, Vector3d.UnitZ];
+
+        byte[] bytes = Export(scene);
+        using var json = ReadJson(bytes, out int binStart);
+        var root = json.RootElement;
+        int accessor = root.GetProperty("meshes")[0].GetProperty("primitives")[0]
+            .GetProperty("attributes").GetProperty("NORMAL").GetInt32();
+        int view = root.GetProperty("accessors")[accessor].GetProperty("bufferView").GetInt32();
+        int start = binStart + root.GetProperty("bufferViews")[view].GetProperty("byteOffset").GetInt32();
+        Assert.Equal(1f, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(start)));
+        Assert.InRange(BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(start + 4)), 0.99e-8f, 1.01e-8f);
+    }
+
+    [Fact]
     public void Write_OmitsChannelWithAnUndefinedNormal()
     {
         var scene = new SceneDocument();
