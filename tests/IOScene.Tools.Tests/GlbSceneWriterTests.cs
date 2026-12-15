@@ -78,6 +78,41 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
+    [InlineData(1)]
+    [InlineData(1e-200)]
+    [InlineData(1e200)]
+    public void Write_NormalizesFiniteNormalsRegardlessOfMagnitude(double scale)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Geometries[0].Normals = [new(3 * scale, 0, 4 * scale), Vector3d.UnitZ, Vector3d.UnitZ];
+
+        byte[] bytes = Export(scene);
+        using var json = ReadJson(bytes, out int binStart);
+        var root = json.RootElement;
+        int accessor = root.GetProperty("meshes")[0].GetProperty("primitives")[0]
+            .GetProperty("attributes").GetProperty("NORMAL").GetInt32();
+        int view = root.GetProperty("accessors")[accessor].GetProperty("bufferView").GetInt32();
+        int start = binStart + root.GetProperty("bufferViews")[view].GetProperty("byteOffset").GetInt32();
+        Assert.Equal(0.6f, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(start)));
+        Assert.Equal(0f, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(start + 4)));
+        Assert.Equal(0.8f, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(start + 8)));
+        Assert.Equal(1f, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(start + 20)));
+    }
+
+    [Fact]
+    public void Write_OmitsChannelWithAnUndefinedNormal()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Geometries[0].Normals = [Vector3d.UnitZ, Vector3d.Zero, Vector3d.UnitZ];
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.False(attributes.TryGetProperty("NORMAL", out _));
+    }
+
+    [Theory]
     [InlineData(SceneTopology.Points, 0)]
     [InlineData(SceneTopology.Lines, 1)]
     public void Write_EmitsNonTriangleTopologies(SceneTopology topology, int expected)
