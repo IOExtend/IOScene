@@ -843,7 +843,7 @@ public static class GlbSceneReader
         }
     }
 
-    private static JsonElement GetAccessor(JsonElement[] accessors, int index, string shape
+    private static JsonElement GetAccessor(JsonElement[] accessors, int index, string shape)
     {
         if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB accessor is missing.");
         var accessor = accessors[index];
