@@ -27,8 +27,8 @@ ObjSceneWriter.Save(scene, "model.obj");
 the roughness and metallic factors, clamped to 0 to 1; a material without a factor keeps the IOScene default for it.
 It also imports the `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 sparse replacements over a dense base or implicit zeros. It converts the vertical origin to IOScene's bottom origin.
-Float32 positions and normals also support sparse replacements over a dense base or implicit zeros. The primitive
-index accessor still requires dense data.
+Float32 positions and normals also support sparse replacements over a dense base or implicit zeros. An implicit
+position or normal accessor can expand to at most 256 MiB of scene vectors. The primitive index accessor requires dense data.
 Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
 The base colour defaults to opaque white when the material has no base colour factor or the primitive specifies no material.

@@ -406,7 +406,7 @@ public static class GlbSceneReader
     {
         const int elementSize = 12;
         var accessor = GetAccessor(accessors, index, "VEC3", allowSparse: true);
-        if (accessor.GetProperty("componentType").GetInt32() != 5126)
+        if (ReadGltfInt(accessor.GetProperty("componentType"), "componentType") != 5126)
             throw new NotSupportedException("GLB positions and normals must be float32.");
 
         bool hasSparse = accessor.TryGetProperty("sparse", out var sparse);
@@ -415,12 +415,18 @@ public static class GlbSceneReader
         if (count <= 0 || count > Array.MaxLength)
             throw new InvalidDataException("GLB vertex count is outside the supported range.");
         var (offset, _, stride) = hasBase || !hasSparse ? GetRange(accessor, views, data.Length, elementSize) : default;
+        var replacements = hasSparse ? SparseReplacements(sparse, views, data, count, elementSize) : null;
+        // An implicit base has no dense buffer range to bound the expanded scene allocation.
+        const int maxImplicitBytes = 256 * 1024 * 1024;
+        if (!hasBase && count > maxImplicitBytes / (3 * sizeof(double)))
+            throw new InvalidDataException("GLB implicit position or normal accessor exceeds the decoded size limit.");
+
         var vertices = new List<Vector3d>(count);
         for (int i = 0; i < count; i++, offset += stride)
             vertices.Add(hasBase ? ReadVec3(data.AsSpan(offset, elementSize)) : Vector3d.Zero);
 
-        if (hasSparse)
-            foreach (var (vertex, valueOffset) in SparseReplacements(sparse, views, data, count, elementSize))
+        if (replacements is not null)
+            foreach (var (vertex, valueOffset) in replacements)
                 vertices[vertex] = ReadVec3(data.AsSpan(valueOffset, elementSize));
         return vertices;
 
@@ -700,20 +706,25 @@ public static class GlbSceneReader
         };
         int indicesOffset = GetRange(indices, views, data.Length, indexSize, n).Offset;
         int valuesOffset = GetRange(values, views, data.Length, elementSize, n).Offset;
-        int previous = -1;
-        for (int i = 0; i < n; i++, indicesOffset += indexSize, valuesOffset += elementSize)
+        return ReadReplacements(indicesOffset, valuesOffset);
+
+        IEnumerable<(int Vertex, int ValueOffset)> ReadReplacements(int indexOffset, int valueOffset)
         {
-            var bytes = data.AsSpan(indicesOffset, indexSize);
-            uint vertex = indexSize switch
+            int previous = -1;
+            for (int i = 0; i < n; i++, indexOffset += indexSize, valueOffset += elementSize)
             {
-                1 => bytes[0],
-                2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
-                _ => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
-            };
-            if (vertex >= (uint)count || (int)vertex <= previous)
-                throw new InvalidDataException("GLB sparse accessor indices must increase within the accessor.");
-            yield return ((int)vertex, valuesOffset);
-            previous = (int)vertex;
+                var bytes = data.AsSpan(indexOffset, indexSize);
+                uint vertex = indexSize switch
+                {
+                    1 => bytes[0],
+                    2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes),
+                    _ => BinaryPrimitives.ReadUInt32LittleEndian(bytes),
+                };
+                if (vertex >= (uint)count || (int)vertex <= previous)
+                    throw new InvalidDataException("GLB sparse accessor indices must increase within the accessor.");
+                yield return ((int)vertex, valueOffset);
+                previous = (int)vertex;
+            }
         }
     }
 

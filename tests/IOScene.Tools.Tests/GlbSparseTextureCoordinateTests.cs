@@ -47,9 +47,32 @@ public class GlbSparseTextureCoordinateTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Load_AppliesSparsePositionsAndNormals(bool densePositionBase)
+    [InlineData(false, "5126")]
+    [InlineData(true, "5126")]
+    [InlineData(false, "5126.0")]
+    [InlineData(true, "5126e0")]
+    public void Load_AppliesSparsePositionsAndNormals(bool densePositionBase, string componentType)
+    {
+        using var input = MakeSparseVectorsGlb(densePositionBase, componentType, valueView: 2);
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var mesh = Assert.Single(scene.Geometries);
+        Assert.Equal(new[] { new Vector3d(densePositionBase ? 1 : 0, 0, 0), new(2, 0, 0), new(0, 3, 0) },
+            mesh.Vertices);
+        Assert.Equal(new[] { new Vector3d(0, 0, 1), new(0, 0, 1), new(0, 0, 1) }, mesh.Normals);
+    }
+
+    [Fact]
+    public void Load_ValidatesSparseVectorLayoutBeforeDecodingDenseValues()
+    {
+        using var input = MakeSparseVectorsGlb(densePositionBase: true, componentType: "5126", valueView: 9,
+            firstX: float.NaN);
+        var error = Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
+        Assert.Contains("buffer view is missing", error.Message, StringComparison.Ordinal);
+    }
+
+    private static MemoryStream MakeSparseVectorsGlb(bool densePositionBase, string componentType, int valueView,
+        float? firstX = null)
     {
         string baseView = densePositionBase ? ""","bufferView":0""" : "";
         string json = $$$"""
@@ -61,15 +84,15 @@ public class GlbSparseTextureCoordinateTests
                 {"buffer":0,"byteOffset":40,"byteLength":24},
                 {"buffer":0,"byteOffset":64,"byteLength":3},
                 {"buffer":0,"byteOffset":68,"byteLength":36}],
-             "accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,3,0]{{{baseView}}},
-                "sparse":{"count":2,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":2}} },
-                {"componentType":5126,"count":3,"type":"VEC3",
+             "accessors":[{"componentType":{{{componentType}}},"count":3,"type":"VEC3","min":[0,0,0],"max":[2,3,0]{{{baseView}}},
+                "sparse":{"count":2,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":{{{valueView}}}}} },
+                {"componentType":{{{componentType}}},"count":3,"type":"VEC3",
                 "sparse":{"count":3,"indices":{"bufferView":3,"componentType":5121},"values":{"bufferView":4}} }]}
             """;
         byte[] bin = new byte[104];
         using (var writer = new BinaryWriter(new MemoryStream(bin, writable: true)))
         {
-            writer.Write(densePositionBase ? 1f : 0f);
+            writer.Write(firstX ?? (densePositionBase ? 1f : 0f));
             writer.BaseStream.Position = 36;
             writer.Write((byte)1);
             writer.Write((byte)2);
@@ -82,13 +105,7 @@ public class GlbSparseTextureCoordinateTests
                 writer.Write(component);
         }
 
-        using var input = BuildGlb(json, bin);
-        var scene = GlbSceneReader.Load(input);
-        Assert.Empty(scene.Validate());
-        var mesh = Assert.Single(scene.Geometries);
-        Assert.Equal(new[] { new Vector3d(densePositionBase ? 1 : 0, 0, 0), new(2, 0, 0), new(0, 3, 0) },
-            mesh.Vertices);
-        Assert.Equal(new[] { new Vector3d(0, 0, 1), new(0, 0, 1), new(0, 0, 1) }, mesh.Normals);
+        return BuildGlb(json, bin);
     }
 
     private static MemoryStream MakeGlb(int indexType, int componentType, bool denseBase, int lastIndex = 2,
