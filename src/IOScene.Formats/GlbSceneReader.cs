@@ -127,8 +127,10 @@ public static class GlbSceneReader
                 {
                     Id = matIdx++,
                     Name = matEl.TryGetProperty("name", out var mn) ? mn.GetString() ?? "Material" : $"Material {matIdx}",
-                    // glTF's baseColorFactor defaults to opaque white.
+                    // Use glTF material defaults, not the defaults of a newly authored IOScene material.
                     Color = RgbaColor.White,
+                    Roughness = 1,
+                    Metalness = 1,
                 };
 
                 if (matEl.TryGetProperty("pbrMetallicRoughness", out var pbr))
@@ -142,7 +144,6 @@ public static class GlbSceneReader
                         mat.Color = new RgbaColor(Srgb(arr[0].GetDouble()), Srgb(arr[1].GetDouble()), Srgb(arr[2].GetDouble()), alpha);
                     }
 
-                    // An absent factor keeps the scene default rather than glTF's 1, which would turn every such material into bare metal.
                     if (UnitFactor(pbr, "roughnessFactor") is double roughness) mat.Roughness = roughness;
                     if (UnitFactor(pbr, "metallicFactor") is double metalness) mat.Metalness = metalness;
                 }

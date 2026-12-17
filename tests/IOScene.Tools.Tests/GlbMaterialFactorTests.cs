@@ -24,8 +24,9 @@ public class GlbMaterialFactorTests
     [Fact]
     public void Load_ClampsFactorsOutsideTheUnitRange()
     {
-        using var input = RewriteMaterial(CreateScene(roughness: 0.5, metalness: 0.5), pbr =>
+        using var input = RewriteMaterial(CreateScene(roughness: 0.5, metalness: 0.5), materialNode =>
         {
+            var pbr = materialNode["pbrMetallicRoughness"]!.AsObject();
             pbr["roughnessFactor"] = 1.5;
             pbr["metallicFactor"] = -0.5;
         });
@@ -40,20 +41,32 @@ public class GlbMaterialFactorTests
         GlbSceneWriter.Write(scene, output);
     }
 
-    [Fact]
-    public void Load_KeepsSceneDefaultsWhenTheFactorsAreAbsent()
+    [Theory]
+    [InlineData(false, true, true, 1, 1)]
+    [InlineData(true, true, true, 1, 1)]
+    [InlineData(false, true, false, 1, 0)]
+    [InlineData(false, false, true, 0.25, 1)]
+    public void Load_UsesGltfDefaultsOnlyForOmittedFactors(
+        bool omitPbrBlock, bool omitRoughness, bool omitMetalness, double expectedRoughness, double expectedMetalness)
     {
-        using var input = RewriteMaterial(CreateScene(roughness: 0.9, metalness: 0.9), pbr =>
+        using var input = RewriteMaterial(CreateScene(roughness: 0.25, metalness: 0), materialNode =>
         {
-            pbr.Remove("roughnessFactor");
-            pbr.Remove("metallicFactor");
+            if (omitPbrBlock)
+            {
+                materialNode.Remove("pbrMetallicRoughness");
+            }
+            else
+            {
+                var pbr = materialNode["pbrMetallicRoughness"]!.AsObject();
+                if (omitRoughness) pbr.Remove("roughnessFactor");
+                if (omitMetalness) pbr.Remove("metallicFactor");
+            }
         });
 
         var material = Assert.Single(GlbSceneReader.Load(input).Materials);
 
-        var defaults = new SceneMaterial();
-        Assert.Equal(defaults.Roughness, material.Roughness);
-        Assert.Equal(defaults.Metalness, material.Metalness);
+        Assert.Equal(expectedRoughness, material.Roughness);
+        Assert.Equal(expectedMetalness, material.Metalness);
     }
 
     private static SceneDocument CreateScene(double roughness, double metalness)
@@ -65,14 +78,14 @@ public class GlbMaterialFactorTests
         return scene;
     }
 
-    private static MemoryStream RewriteMaterial(SceneDocument scene, Action<JsonObject> editPbr)
+    private static MemoryStream RewriteMaterial(SceneDocument scene, Action<JsonObject> editMaterial)
     {
         using var source = new MemoryStream();
         GlbSceneWriter.Write(scene, source);
         byte[] glb = source.ToArray();
         int oldJsonLength = BinaryPrimitives.ReadInt32LittleEndian(glb.AsSpan(12));
         var root = JsonNode.Parse(glb.AsSpan(20, oldJsonLength))!.AsObject();
-        editPbr(root["materials"]![0]!["pbrMetallicRoughness"]!.AsObject());
+        editMaterial(root["materials"]![0]!.AsObject());
         string json = root.ToJsonString();
         byte[] bytes = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) & ~3));
         var rest = glb.AsSpan(20 + oldJsonLength);
