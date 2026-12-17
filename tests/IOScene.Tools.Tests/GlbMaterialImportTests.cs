@@ -65,7 +65,7 @@ public class GlbMaterialImportTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Load_UsesWhiteWhenThePrimitiveHasNoMaterial(bool withMaterialLibrary)
+    public void Load_PreservesGltfDefaultsWhenThePrimitiveHasNoMaterial(bool withMaterialLibrary)
     {
         using var input = RewriteGlb(CreateSource(), root =>
         {
@@ -77,13 +77,46 @@ public class GlbMaterialImportTests
 
         Assert.Empty(scene.Validate());
         var instance = Assert.Single(scene.Instances);
-        Assert.Null(instance.MaterialId);
-        Assert.Equal(RgbaColor.White, instance.Color);
+        var material = Assert.Single(scene.Materials, entry => entry.Id == instance.MaterialId);
+        Assert.Null(instance.Color);
+        Assert.Equal(RgbaColor.White, material.Color);
+        Assert.Equal(1, material.Roughness);
+        Assert.Equal(1, material.Metalness);
 
         using var output = new MemoryStream();
         GlbSceneWriter.Write(scene, output);
-        var factor = ReadMaterial(output.ToArray())["pbrMetallicRoughness"]!["baseColorFactor"]!.AsArray();
-        Assert.Equal(new double[] { 1, 1, 1, 1 }, factor.Select(channel => channel!.GetValue<double>()));
+        var pbr = ReadMaterial(output.ToArray())["pbrMetallicRoughness"]!.AsObject();
+        Assert.Equal(new double[] { 1, 1, 1, 1 },
+            pbr["baseColorFactor"]!.AsArray().Select(channel => channel!.GetValue<double>()));
+        Assert.Equal(1, pbr["roughnessFactor"]!.GetValue<double>());
+        Assert.Equal(1, pbr["metallicFactor"]!.GetValue<double>());
+    }
+
+    [Fact]
+    public void Load_SharesImplicitMaterialWithoutReplacingAnAuthoredOrInvalidReference()
+    {
+        using var input = RewriteGlb(CreateSource(), root =>
+        {
+            var primitives = root["meshes"]![0]!["primitives"]!.AsArray();
+            var omitted = primitives[0]!.DeepClone().AsObject();
+            omitted.Remove("material");
+            var invalid = primitives[0]!.DeepClone().AsObject();
+            invalid["material"] = 1;
+            primitives.Add(omitted);
+            primitives.Add(omitted.DeepClone());
+            primitives.Add(invalid);
+        });
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(4, scene.Instances.Count);
+        Assert.Equal(2, scene.Materials.Count);
+        Assert.Equal(0, scene.Instances[0].MaterialId);
+        Assert.Equal(scene.Instances[1].MaterialId, scene.Instances[2].MaterialId);
+        Assert.Equal(1, scene.Instances[1].MaterialId);
+        Assert.Null(scene.Instances[3].MaterialId);
+        Assert.Equal(RgbaColor.White, scene.Instances[3].Color);
     }
 
     // One triangle drawn with one untextured material.
