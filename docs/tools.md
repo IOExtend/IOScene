@@ -24,7 +24,8 @@ ObjSceneWriter.Save(scene, "model.obj");
 ```
 
 `GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices, base material colours and
-the roughness and metallic factors, clamped to 0 to 1; a material without a factor keeps the IOScene default for it.
+the roughness and metallic factors, clamped to 0 to 1. For a declared glTF material, each omitted factor defaults
+to 1, even when the entire metallic-roughness block is absent.
 It also imports the `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 sparse replacements over a dense base or implicit zeros. It converts the vertical origin to IOScene's bottom origin.
 Float32 positions and normals also support sparse replacements over a dense base or implicit zeros. An implicit
