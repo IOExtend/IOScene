@@ -41,6 +41,49 @@ public class GlbSceneReaderTests
         Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_KeepsPlacedImplicitPointsInJsonOnlyGlb(bool indexed)
+    {
+        using var input = MakeJsonOnlyGlb(indexed);
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var points = Assert.Single(scene.Geometries);
+        Assert.Equal(SceneTopology.Points, points.Topology);
+        Assert.Equal(Vector3d.Zero, Assert.Single(points.Vertices));
+        Assert.Equal(0, Assert.Single(points.Indices));
+        Assert.Equal(2, scene.Instances.Count);
+        Assert.Equal(new Vector3d(1, -3, 2), scene.Instances[0].Transform!.Value.Translation);
+        Assert.Equal(new Vector3d(4, -6, 5), scene.Instances[1].Transform!.Value.Translation);
+    }
+
+    private static MemoryStream MakeJsonOnlyGlb(bool indexed)
+    {
+        var indicesProperty = indexed ? ",\"indices\":1" : "";
+        var indicesAccessor = indexed ? """,{"type":"SCALAR","componentType":5121,"count":1}""" : "";
+        string json = $$$"""
+            {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+             "nodes":[{"mesh":0,"translation":[1,2,3]},{"mesh":0,"translation":[4,5,6]}],
+             "meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0{{{indicesProperty}}}}]}],
+             "accessors":[{"type":"VEC3","componentType":5126,"count":1,"min":[0,0,0],"max":[0,0,0]}{{{indicesAccessor}}}]}
+            """;
+        byte[] bytes = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) & ~3));
+        var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
+        {
+            writer.Write(0x46546C67u);
+            writer.Write(2u);
+            writer.Write((uint)(20 + bytes.Length));
+            writer.Write((uint)bytes.Length);
+            writer.Write(0x4E4F534Au);
+            writer.Write(bytes);
+        }
+        stream.Position = 0;
+        return stream;
+    }
+
     private static MemoryStream MakeGlb(int componentType, int maximum, bool implicitUvs = false, int uvCount = 3)
     {
         const int stride = 12;
