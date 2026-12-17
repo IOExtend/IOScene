@@ -104,14 +104,17 @@ public static class GlbSceneReader
         }
 
         // Parse accessors & bufferViews
-        if (!root.TryGetProperty("accessors", out var accessorsEl) ||
-            !root.TryGetProperty("bufferViews", out var bufferViewsEl) ||
-            binBuffer is null)
-        {
+        if (!root.TryGetProperty("accessors", out var accessorsEl))
             return doc;
-        }
 
-        var bufferViews = bufferViewsEl.EnumerateArray().ToArray();
+        bool hasViews = root.TryGetProperty("bufferViews", out var bufferViewsEl);
+        // A JSON-only GLB can contain implicit-zero accessors with no binary buffers at all.
+        // Buffers stored outside the GLB remain unsupported.
+        if (binBuffer is null && (hasViews || root.TryGetProperty("buffers", out _)))
+            return doc;
+
+        binBuffer ??= [];
+        var bufferViews = hasViews ? bufferViewsEl.EnumerateArray().ToArray() : [];
         var accessors = accessorsEl.EnumerateArray().ToArray();
 
         // Parse Materials
@@ -458,7 +461,7 @@ public static class GlbSceneReader
         int count = ReadGltfInt(accessor.GetProperty("count"), "count");
         if (count <= 0 || count > Array.MaxLength)
             throw new InvalidDataException("GLB vertex count is outside the supported range.");
-        var (offset, _, stride) = hasBase || !hasSparse ? GetRange(accessor, views, data.Length, elementSize) : default;
+        var (offset, _, stride) = hasBase ? GetRange(accessor, views, data.Length, elementSize) : default;
         var replacements = hasSparse ? SparseReplacements(sparse, views, data, count, elementSize) : null;
         // An implicit base has no dense buffer range to bound the expanded scene allocation.
         const int maxImplicitBytes = 256 * 1024 * 1024;
@@ -799,7 +802,9 @@ public static class GlbSceneReader
         bool hasSparse = accessor.TryGetProperty("sparse", out var sparse);
         bool hasBase = accessor.TryGetProperty("bufferView", out _);
         int count = ReadGltfInt(accessor.GetProperty("count"), "count");
-        var (offset, _, stride) = hasBase || !hasSparse ? GetRange(accessor, views, data.Length, size) : default;
+        if (count <= 0 || count > Array.MaxLength)
+            throw new InvalidDataException("GLB index count is outside the supported range.");
+        var (offset, _, stride) = hasBase ? GetRange(accessor, views, data.Length, size) : default;
         var replacements = hasSparse ? SparseReplacements(sparse, views, data, count, size) : null;
         // Unlike a dense accessor, implicit zeros are not bounded by a buffer range.
         if (!hasBase) CheckImplicitIndexBudget(mode, count);
@@ -808,7 +813,7 @@ public static class GlbSceneReader
         if (replacements is null)
         {
             for (int i = 0; i < count; i++, offset += stride)
-                indices.Add(ReadIndex(data.AsSpan(offset, size)));
+                indices.Add(hasBase ? ReadIndex(data.AsSpan(offset, size)) : 0);
             return indices;
         }
 
