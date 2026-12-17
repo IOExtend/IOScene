@@ -35,6 +35,7 @@ and the explicit indices generated for loops, strips or fans share a 256 MiB lim
 Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
 The base colour defaults to opaque white when the material has no base colour factor or the primitive specifies no material.
+A primitive with no material reference shares a scene material with the glTF default roughness and metallic factors (1 each).
 For opaque materials, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
 original PNG bytes. If an opaque PNG cannot be processed, including images whose alpha processing would exceed
 256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.

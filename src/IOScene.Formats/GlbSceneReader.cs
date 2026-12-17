@@ -156,6 +156,7 @@ public static class GlbSceneReader
         var meshElements = root.TryGetProperty("meshes", out var meshesEl) ? meshesEl.EnumerateArray().ToArray() : [];
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
+        int? defaultMaterialId = null;
 
         // One element per node occurrence: all primitives of its mesh select, hide and list as one object.
         void Instantiate(int meshIndex, Transform3d world, string? nodeName)
@@ -242,6 +243,23 @@ public static class GlbSceneReader
                 {
                     int mid = mProp.GetInt32();
                     if (mid >= 0 && mid < materials.Count) matId = mid;
+                }
+                else
+                {
+                    // Keep the glTF default PBR values through export without changing neutral authoring defaults.
+                    if (defaultMaterialId is null)
+                    {
+                        defaultMaterialId = doc.Materials.Count;
+                        doc.Materials.Add(new SceneMaterial
+                        {
+                            Id = defaultMaterialId.Value,
+                            Name = "Default glTF material",
+                            Color = RgbaColor.White,
+                            Roughness = 1,
+                            Metalness = 1,
+                        });
+                    }
+                    matId = defaultMaterialId;
                 }
 
                 if (element is null)
@@ -535,7 +553,8 @@ public static class GlbSceneReader
 
         foreach (var instance in doc.Instances)
         {
-            if (instance.MaterialId is not int mid || doc.Geometries[instance.GeometryId].UVs is null ||
+            if (instance.MaterialId is not int mid || (uint)mid >= (uint)materials.Length ||
+                doc.Geometries[instance.GeometryId].UVs is null ||
                 !resolvedMaterials.Add(mid)) continue;
             if (!materials[mid].TryGetProperty("pbrMetallicRoughness", out var pbr) ||
                 !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||

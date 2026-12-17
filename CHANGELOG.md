@@ -8,6 +8,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Fixed
 - GLB import uses the glTF roughness and metallic defaults for declared materials with omitted factors.
+- GLB import preserves the glTF default roughness and metallic factors when a primitive has no material reference.
 - GLB export keeps the direction of finite nonzero normals even when their original length is very small or large.
 
 ## [0.1.2] - 2026-11-19

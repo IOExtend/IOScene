@@ -41,6 +41,23 @@ public class GlbTextureImportTests
         Assert.All(scene.Geometries, g => Assert.Equal([new(0, 0), new(1, 0), new(0, 1)], g.UVs));
     }
 
+    [Fact]
+    public void Load_DoesNotBindTexturesToTheImplicitMaterial()
+    {
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+            root["meshes"]![0]!["primitives"]![0]!.AsObject().Remove("material"));
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var defaultMaterial = Assert.Single(scene.Materials, m => m.Id == scene.Instances[0].MaterialId);
+        var texturedMaterial = Assert.Single(scene.Materials, m => m.Id == scene.Instances[1].MaterialId);
+        Assert.Null(defaultMaterial.TextureId);
+        Assert.Equal(1, defaultMaterial.Metalness);
+        Assert.Equal(Assert.Single(scene.Textures).Id, texturedMaterial.TextureId);
+        Assert.All(scene.Geometries, g => Assert.NotNull(g.UVs));
+    }
+
     [Theory]
     [InlineData("clamp")]
     [InlineData("mirror")]
