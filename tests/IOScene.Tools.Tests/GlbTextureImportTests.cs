@@ -61,8 +61,7 @@ public class GlbTextureImportTests
     [Theory]
     [InlineData("clamp")]
     [InlineData("mirror")]
-    [InlineData("alternate UV")]
-    [InlineData("texture transform overrides UV0")]
+    [InlineData("missing alternate UV")]
     public void Load_KeepsGeometryWithoutBindingUnsupportedTexture(string option)
     {
         using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
@@ -75,19 +74,7 @@ public class GlbTextureImportTests
             else
             {
                 foreach (var m in root["materials"]!.AsArray())
-                {
-                    var info = m!["pbrMetallicRoughness"]!["baseColorTexture"]!;
-                    info["texCoord"] = 1;
-                    if (option != "alternate UV") info["extensions"] = new JsonObject { ["KHR_texture_transform"] = new JsonObject { ["rotation"] = 1, ["texCoord"] = 1 } };
-                }
-                foreach (var mesh in root["meshes"]!.AsArray())
-                    foreach (var primitive in mesh!["primitives"]!.AsArray())
-                    {
-                        var attributes = primitive!["attributes"]!;
-                        attributes["TEXCOORD_1"] = attributes["TEXCOORD_0"]!.DeepClone();
-                    }
-                if (option != "alternate UV")
-                    root["extensionsUsed"] = new JsonArray("KHR_texture_transform");
+                    m!["pbrMetallicRoughness"]!["baseColorTexture"]!["texCoord"] = 1;
             }
         });
 
@@ -116,21 +103,34 @@ public class GlbTextureImportTests
         Assert.Equal([new(0, 1), new(0, 1), new(0, 1)], scene.Geometries[0].UVs);
     }
 
-    [Fact]
-    public void Load_AnUnrepresentableUvChannelDoesNotBindTheSharedImageToThatPrimitive()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_AnUnrepresentableUvChannelDoesNotBindTheSharedImageToThatPrimitive(bool hasOtherUvs)
     {
         using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
         {
             var p = root["meshes"]![1]!["primitives"]![0]!;
             p["material"] = 0;
-            p["attributes"]!.AsObject().Remove("TEXCOORD_0");
+            if (hasOtherUvs)
+            {
+                root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["texCoord"] = 1;
+                var attrs = root["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+                attrs["TEXCOORD_1"] = attrs["TEXCOORD_0"]!.DeepClone();
+            }
+            else
+            {
+                p["attributes"]!.AsObject().Remove("TEXCOORD_0");
+            }
         });
 
         var scene = GlbSceneReader.Load(input);
         Assert.Empty(scene.Validate());
         var texture = Assert.Single(scene.Textures);
-        var withUvs = Assert.Single(scene.Instances, i => scene.Geometries[i.GeometryId].UVs is not null);
-        var withoutUvs = Assert.Single(scene.Instances, i => scene.Geometries[i.GeometryId].UVs is null);
+        var withUvs = scene.Instances[0];
+        var withoutUvs = scene.Instances[1];
+        Assert.NotNull(scene.Geometries[withUvs.GeometryId].UVs);
+        Assert.Equal(hasOtherUvs, scene.Geometries[withoutUvs.GeometryId].UVs is not null);
         var textured = Assert.Single(scene.Materials, m => m.Id == withUvs.MaterialId);
         var fallback = Assert.Single(scene.Materials, m => m.Id == withoutUvs.MaterialId);
         Assert.Equal(texture.Id, textured.TextureId);
@@ -139,6 +139,36 @@ public class GlbTextureImportTests
         using var output = new MemoryStream();
         GlbSceneWriter.Write(scene, output);
         Assert.True(output.Length > 0);
+    }
+
+    [Fact]
+    public void Load_AnUnsupportedSelectedUvAccessorLeavesThatPrimitiveUntextured()
+    {
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["texCoord"] = 1;
+            root["meshes"]![1]!["primitives"]![0]!["material"] = 0;
+            var accessors = root["accessors"]!.AsArray();
+            var supported = root["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+            supported["TEXCOORD_1"] = supported["TEXCOORD_0"]!.DeepClone();
+            var unsupported = root["meshes"]![1]!["primitives"]![0]!["attributes"]!;
+            // A 32-bit integer coordinate has no meaning for a texture, so that set cannot be sampled.
+            var invalidSet = accessors[unsupported["TEXCOORD_0"]!.GetValue<int>()]!.DeepClone();
+            invalidSet["componentType"] = 5125;
+            unsupported["TEXCOORD_1"] = accessors.Count;
+            accessors.Add(invalidSet);
+        });
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var texture = Assert.Single(scene.Textures);
+        var textured = Assert.Single(scene.Materials, m => m.Id == scene.Instances[0].MaterialId);
+        var fallback = Assert.Single(scene.Materials, m => m.Id == scene.Instances[1].MaterialId);
+        Assert.NotEqual(textured.Id, fallback.Id);
+        Assert.Equal(texture.Id, textured.TextureId);
+        Assert.Null(fallback.TextureId);
+        Assert.Equal(textured.Color, fallback.Color);
     }
 
     [Theory]
@@ -327,25 +357,86 @@ public class GlbTextureImportTests
         Assert.Equal(1 - nativeV * scale, scene.Geometries[0].UVs![0].Y, 7);
     }
 
-    [Fact]
-    public void Load_KeepsCoreUv0WhenOptionalTransformUsesUnsupportedUvSet()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_UsesBaseColorCoordinateSetAndBakesOptionalTransform(bool transform)
     {
         using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
         {
-            root["extensionsUsed"] = new JsonArray("KHR_texture_transform");
             var info = root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!;
-            info["texCoord"] = 0;
-            info["extensions"] = new JsonObject
+            info["texCoord"] = transform ? 0 : 1;
+            if (transform)
             {
-                ["KHR_texture_transform"] = new JsonObject { ["texCoord"] = 1, ["offset"] = new JsonArray(1, 0) },
-            };
+                root["extensionsUsed"] = new JsonArray("KHR_texture_transform");
+                info["extensions"] = new JsonObject
+                {
+                    ["KHR_texture_transform"] = new JsonObject { ["texCoord"] = 1, ["offset"] = new JsonArray(1, 0) },
+                };
+            }
             var attributes = root["meshes"]![0]!["primitives"]![0]!["attributes"]!;
-            attributes["TEXCOORD_1"] = attributes["TEXCOORD_0"]!.DeepClone();
+            var implicitSet = root["accessors"]![attributes["TEXCOORD_0"]!.GetValue<int>()]!.DeepClone().AsObject();
+            implicitSet.Remove("bufferView");
+            implicitSet.Remove("byteOffset");
+            attributes["TEXCOORD_1"] = root["accessors"]!.AsArray().Count;
+            root["accessors"]!.AsArray().Add(implicitSet);
         });
 
         var scene = GlbSceneReader.Load(input);
         Assert.NotNull(scene.Materials[0].TextureId);
-        Assert.Equal(new Vector2d[] { new(0, 0), new(1, 0), new(0, 1) }, scene.Geometries[0].UVs);
+        double u = transform ? 1 : 0;
+        Vector2d[] expected = [new(u, 1), new(u, 1), new(u, 1)];
+        Assert.Equal(expected, scene.Geometries[0].UVs);
+        Assert.Equal(new Vector2d[] { new(0, 0), new(1, 0), new(0, 1) }, scene.Geometries[1].UVs);
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        output.Position = 0;
+        var roundTrip = GlbSceneReader.Load(output);
+        Assert.NotNull(roundTrip.Materials[0].TextureId);
+        Assert.Equal(expected, roundTrip.Geometries[0].UVs);
+    }
+
+    [Fact]
+    public void Load_DoesNotAllocateUnusedPrimaryUvsWhenBindingAlternateUvs()
+    {
+        const int vertexCount = 32_768;
+        byte[] glb = CreateSource("image/png", Convert.FromBase64String(Png));
+        using var withPrimary = CreateInput(includePrimary: true);
+        using var withoutPrimary = CreateInput(includePrimary: false);
+        // Warm both paths before comparing thread-local allocation rather than elapsed time.
+        GlbSceneReader.Load(withPrimary);
+        GlbSceneReader.Load(withoutPrimary);
+        withPrimary.Position = withoutPrimary.Position = 0;
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var withPrimaryScene = GlbSceneReader.Load(withPrimary);
+        long withPrimaryBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var withoutPrimaryScene = GlbSceneReader.Load(withoutPrimary);
+        long withoutPrimaryBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.NotNull(withPrimaryScene.Materials[0].TextureId);
+        Assert.NotNull(withoutPrimaryScene.Materials[0].TextureId);
+        Assert.Equal(withoutPrimaryScene.Geometries[0].UVs, withPrimaryScene.Geometries[0].UVs);
+        // Allow small differences in JSON parsing, but not an extra Vector2d per vertex.
+        Assert.True(withPrimaryBytes - withoutPrimaryBytes < vertexCount * 8,
+            $"Import allocated {withPrimaryBytes - withoutPrimaryBytes} extra bytes with unused UV0.");
+
+        MemoryStream CreateInput(bool includePrimary) => RewriteGlb(glb, root =>
+        {
+            root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["texCoord"] = 1;
+            var attributes = root["meshes"]![0]!["primitives"]![0]!["attributes"]!.AsObject();
+            var accessors = root["accessors"]!.AsArray();
+            foreach (string name in new[] { "POSITION", "TEXCOORD_0" })
+            {
+                var accessor = accessors[attributes[name]!.GetValue<int>()]!.AsObject();
+                accessor.Remove("bufferView");
+                accessor.Remove("byteOffset");
+                accessor["count"] = vertexCount;
+            }
+            attributes["TEXCOORD_1"] = attributes["TEXCOORD_0"]!.DeepClone();
+            if (!includePrimary) attributes.Remove("TEXCOORD_0");
+        });
     }
 
     [Theory]

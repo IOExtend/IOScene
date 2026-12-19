@@ -8,7 +8,7 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports standard glTF 2.0 Binary (.glb) files into a scene with one model: one geometry per
 /// mesh primitive, one element per node that draws a mesh, and one instance per primitive of that node, with the
-/// node's world transform converted from glTF's Y-up to the scene's Z-up. Positions, normals, primitive indices and the first
+/// node's world transform converted from glTF's Y-up to the scene's Z-up. Positions, normals, primitive indices and the selected
 /// texture coordinate set support sparse replacements. The UV origin is converted from glTF's top to the scene's bottom.
 /// </summary>
 public static class GlbSceneReader
@@ -157,6 +157,8 @@ public static class GlbSceneReader
 
         // Parse meshes lazily: one geometry per (mesh, primitive), one instance per primitive of a node occurrence.
         var meshElements = root.TryGetProperty("meshes", out var meshesEl) ? meshesEl.EnumerateArray().ToArray() : [];
+        // Binds each geometry's base-color image as soon as the geometry exists, so no per-geometry state outlives it.
+        var textureBinder = BaseColorTextureBinder.Create(doc, root, materialElements, accessors, bufferViews, binBuffer);
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
         int? defaultMaterialId = null;
@@ -184,6 +186,7 @@ public static class GlbSceneReader
                     continue;
                 }
 
+                bool newGeometry = false;
                 if (!geometryIds.TryGetValue((meshIndex, primIndex), out int? geometryId))
                 {
                     var positions = ReadVec3Accessor(posAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
@@ -215,16 +218,13 @@ public static class GlbSceneReader
                             normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
                         }
 
-                        var uvs = attrs.TryGetProperty("TEXCOORD_0", out var uvAccIdx)
-                            ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
-                            : null;
-
                         if (indices.Any(index => (uint)index >= positions.Count))
                             throw new InvalidDataException("GLB primitive indices are invalid.");
                         var (topology, expandedIndices) = ExpandPrimitive(mode, indices);
                         if (normals is not null && normals.Count != positions.Count)
                             throw new InvalidDataException("GLB normal and position counts differ.");
                         geometryId = doc.Geometries.Count;
+                        newGeometry = true;
                         doc.Geometries.Add(new SceneGeometry
                         {
                             Id = geometryId.Value,
@@ -232,7 +232,6 @@ public static class GlbSceneReader
                             Vertices = positions,
                             Indices = expandedIndices,
                             Normals = normals,
-                            UVs = uvs
                         });
                     }
 
@@ -263,6 +262,15 @@ public static class GlbSceneReader
                         });
                     }
                     matId = defaultMaterialId;
+                }
+
+                // A primitive has one material, so its geometry is bound once however many nodes share it.
+                if (newGeometry)
+                {
+                    var geometry = doc.Geometries[geometryId.Value];
+                    geometry.UVs = textureBinder is not null && matId is int textureMaterialId
+                        ? textureBinder.ReadCoordinates(attrs, geometry.Vertices.Count, geometry.Id, textureMaterialId)
+                        : ReadPrimaryUvs(attrs, accessors, bufferViews, binBuffer, geometry.Vertices.Count);
                 }
 
                 if (element is null)
@@ -330,7 +338,7 @@ public static class GlbSceneReader
             for (int i = 0; i < meshElements.Length; i++) Instantiate(i, Transform3d.Identity, null);
         }
 
-        ImportBaseColorTextures(doc, root, materialElements, bufferViews, binBuffer);
+        textureBinder?.KeepUnsampledGeometryUntextured();
         // Both the accessor reader and the texture bake produce owned arrays in glTF coordinates.
         foreach (var geometry in doc.Geometries)
             if (geometry.UVs is Vector2d[] uvs)
@@ -487,6 +495,11 @@ public static class GlbSceneReader
         }
     }
 
+    private static Vector2d[]? ReadPrimaryUvs(JsonElement attributes, JsonElement[] accessors, JsonElement[] views,
+        byte[] data, int positionCount) => attributes.TryGetProperty("TEXCOORD_0", out var index)
+            ? ReadUvAccessor(index.GetInt32(), accessors, views, data, positionCount)
+            : null;
+
     private static Vector2d[]? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
         int positionCount)
     {
@@ -537,47 +550,78 @@ public static class GlbSceneReader
         };
     }
 
-    private static void ImportBaseColorTextures(SceneDocument doc, JsonElement root,
-        JsonElement[] materials, JsonElement[] views, byte[] data)
+    /// <summary>
+    /// Binds a material's embedded base-color image to the geometries that can supply the texture coordinate set
+    /// the material selects. It works on one geometry at a time and keeps state only for geometries that cannot be sampled.
+    /// </summary>
+    private sealed class BaseColorTextureBinder
     {
-        if (materials.Length == 0 ||
-            !root.TryGetProperty("textures", out var texturesEl) || texturesEl.ValueKind != JsonValueKind.Array ||
-            !root.TryGetProperty("images", out var imagesEl) || imagesEl.ValueKind != JsonValueKind.Array) return;
+        private readonly SceneDocument doc;
+        private readonly JsonElement[] materials;
+        private readonly JsonElement[] textures;
+        private readonly JsonElement[] images;
+        private readonly JsonElement[] samplers;
+        private readonly JsonElement[] accessors;
+        private readonly JsonElement[] views;
+        private readonly byte[] data;
+        private readonly Dictionary<int, SceneTexture?> embeddedImages = new();
+        private readonly Dictionary<SceneTexture, SceneTexture?> opaqueImages = new();
+        private readonly HashSet<SceneTexture> addedTextures = new();
+        private readonly Dictionary<int, BaseColorTextureInfo?> resolvedMaterials = new();
+        // Geometries of a textured material that lack the selected coordinates. Stays null for ordinary files.
+        private HashSet<int>? unsampledGeometries;
 
-        var textures = texturesEl.EnumerateArray().ToArray();
-        var images = imagesEl.EnumerateArray().ToArray();
-        var samplers = root.TryGetProperty("samplers", out var samplersEl) && samplersEl.ValueKind == JsonValueKind.Array
-            ? samplersEl.EnumerateArray().ToArray() : [];
-        var embeddedImages = new Dictionary<int, SceneTexture?>();
-        var opaqueImages = new Dictionary<SceneTexture, SceneTexture?>();
-        var addedTextures = new HashSet<SceneTexture>();
-        var resolvedMaterials = new HashSet<int>();
-        var textureTransforms = new Dictionary<int, TextureTransform>();
-
-        foreach (var instance in doc.Instances)
+        private BaseColorTextureBinder(SceneDocument doc, JsonElement[] materials, JsonElement[] textures, JsonElement[] images,
+            JsonElement[] samplers, JsonElement[] accessors, JsonElement[] views, byte[] data)
         {
-            if (instance.MaterialId is not int mid || (uint)mid >= (uint)materials.Length ||
-                doc.Geometries[instance.GeometryId].UVs is null ||
-                !resolvedMaterials.Add(mid)) continue;
-            if (!materials[mid].TryGetProperty("pbrMetallicRoughness", out var pbr) ||
-                !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
-                !TryGetUv0Transform(info, out var transform) ||
-                !TryGetIndex(info, "index", textures.Length, out int textureIndex))
-                continue;
+            this.doc = doc;
+            this.materials = materials;
+            this.textures = textures;
+            this.images = images;
+            this.samplers = samplers;
+            this.accessors = accessors;
+            this.views = views;
+            this.data = data;
+        }
 
-            var texture = textures[textureIndex];
-            if (!TryGetIndex(texture, "source", images.Length, out int imageIndex) ||
-                (texture.TryGetProperty("sampler", out _) &&
-                    (!TryGetIndex(texture, "sampler", samplers.Length, out int samplerIndex) || !UsesRepeat(samplers[samplerIndex]))))
-                continue;
+        public static BaseColorTextureBinder? Create(SceneDocument doc, JsonElement root,
+            JsonElement[] materials, JsonElement[] accessors, JsonElement[] views, byte[] data)
+        {
+            if (materials.Length == 0 ||
+                !root.TryGetProperty("textures", out var texturesEl) || texturesEl.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("images", out var imagesEl) || imagesEl.ValueKind != JsonValueKind.Array) return null;
 
-            if (!embeddedImages.TryGetValue(imageIndex, out var sceneTexture))
+            var samplers = root.TryGetProperty("samplers", out var samplersEl) && samplersEl.ValueKind == JsonValueKind.Array
+                ? samplersEl.EnumerateArray().ToArray() : [];
+            return new BaseColorTextureBinder(doc, materials, texturesEl.EnumerateArray().ToArray(),
+                imagesEl.EnumerateArray().ToArray(), samplers, accessors, views, data);
+        }
+
+        /// <summary>Reads the texture's selected coordinates or the primary coordinates for untextured geometry.</summary>
+        public Vector2d[]? ReadCoordinates(JsonElement attributes, int positionCount, int geometryId, int materialId)
+        {
+            if ((uint)materialId >= (uint)materials.Length) return ReadPrimary();
+            if (!resolvedMaterials.TryGetValue(materialId, out var materialTexture))
             {
-                sceneTexture = ReadEmbeddedTexture(images[imageIndex], views, data);
-                embeddedImages.Add(imageIndex, sceneTexture);
+                materialTexture = ResolveBaseColorTexture(materials[materialId], textures, images.Length, samplers);
+                resolvedMaterials.Add(materialId, materialTexture);
+            }
+            if (materialTexture is not { } source) return ReadPrimary();
+
+            // The primary set is only needed here if it is selected. Otherwise defer it until fallback.
+            var primaryUvs = source.Channel == 0 ? ReadPrimary() : null;
+            JsonElement alternateAccessor = default;
+            if (source.Channel == 0 ? primaryUvs is null :
+                !attributes.TryGetProperty("TEXCOORD_" + source.Channel.ToString(CultureInfo.InvariantCulture), out alternateAccessor))
+                return KeepUntextured();
+
+            if (!embeddedImages.TryGetValue(source.ImageIndex, out var sceneTexture))
+            {
+                sceneTexture = ReadEmbeddedTexture(images[source.ImageIndex], views, data);
+                embeddedImages.Add(source.ImageIndex, sceneTexture);
             }
 
-            if (sceneTexture?.MimeType == "image/png" && IsOpaque(materials[mid]))
+            if (sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]))
             {
                 if (!opaqueImages.TryGetValue(sceneTexture, out var opaqueTexture))
                 {
@@ -590,74 +634,101 @@ public static class GlbSceneReader
                 }
                 sceneTexture = opaqueTexture;
             }
-            if (sceneTexture is null) continue;
+            // No readable image: this material cannot be textured, whatever its geometry offers.
+            if (sceneTexture is null) return Fallback();
+
+            var uvs = source.Channel == 0 ? primaryUvs :
+                ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, positionCount);
+            if (uvs is not null && source.Transform is { } bake) uvs = bake.Bake(uvs);
+            if (uvs is null) return KeepUntextured();
 
             if (addedTextures.Add(sceneTexture))
             {
                 sceneTexture.Id = doc.Textures.Count;
                 doc.Textures.Add(sceneTexture);
             }
-            doc.Materials[mid].TextureId = sceneTexture.Id;
-            if (transform.HasValue) textureTransforms.Add(mid, transform.Value);
+            doc.Materials[materialId].TextureId = sceneTexture.Id;
+            return uvs;
+
+            Vector2d[]? ReadPrimary() => ReadPrimaryUvs(attributes, accessors, views, data, positionCount);
+
+            Vector2d[]? Fallback() => source.Channel == 0 ? primaryUvs : ReadPrimary();
+
+            Vector2d[]? KeepUntextured()
+            {
+                (unsampledGeometries ??= new()).Add(geometryId);
+                return Fallback();
+            }
         }
 
-        // The same source material can also be used by a primitive with no representable UV0.
-        // Keep its tint on that geometry, but don't bind an image the scene writer cannot sample.
-        var untexturedVariants = new Dictionary<int, int>();
-        var transformedGeometries = new Dictionary<int, bool>();
-        foreach (var instance in doc.Instances)
+        /// <summary>
+        /// Keeps the material tint on geometry that cannot sample the bound image, instead of sampling a different
+        /// coordinate set. Call after all geometries are bound.
+        /// </summary>
+        public void KeepUnsampledGeometryUntextured()
         {
-            if (instance.MaterialId is not int mid || doc.Materials[mid].TextureId is null) continue;
-            var geometry = doc.Geometries[instance.GeometryId];
-            if (geometry.UVs is { } uvs)
+            if (unsampledGeometries is null) return;
+
+            var untexturedVariants = new Dictionary<int, int>();
+            foreach (var instance in doc.Instances)
             {
-                if (!textureTransforms.TryGetValue(mid, out var transform)) continue;
-                // A primitive has one material, but its geometry may be shared by many nodes.
-                if (!transformedGeometries.TryGetValue(geometry.Id, out bool transformed))
+                if (instance.MaterialId is not int mid || doc.Materials[mid].TextureId is null ||
+                    !unsampledGeometries.Contains(instance.GeometryId)) continue;
+                if (!untexturedVariants.TryGetValue(mid, out int fallbackId))
                 {
-                    if (transform.Bake(uvs) is { } baked)
+                    var source = doc.Materials[mid];
+                    fallbackId = doc.Materials.Count;
+                    doc.Materials.Add(new SceneMaterial
                     {
-                        geometry.UVs = baked;
-                        transformed = true;
-                    }
-                    transformedGeometries.Add(geometry.Id, transformed);
+                        Id = fallbackId,
+                        Name = source.Name,
+                        Color = source.Color,
+                        Roughness = source.Roughness,
+                        Metalness = source.Metalness,
+                    });
+                    untexturedVariants.Add(mid, fallbackId);
                 }
-                if (transformed) continue;
+                instance.MaterialId = fallbackId;
             }
-            if (!untexturedVariants.TryGetValue(mid, out int fallbackId))
-            {
-                var source = doc.Materials[mid];
-                fallbackId = doc.Materials.Count;
-                doc.Materials.Add(new SceneMaterial
-                {
-                    Id = fallbackId,
-                    Name = source.Name,
-                    Color = source.Color,
-                    Roughness = source.Roughness,
-                    Metalness = source.Metalness,
-                });
-                untexturedVariants.Add(mid, fallbackId);
-            }
-            instance.MaterialId = fallbackId;
         }
     }
 
-    private static bool TryGetUv0Transform(JsonElement info, out TextureTransform? transform)
+    private static BaseColorTextureInfo? ResolveBaseColorTexture(JsonElement material,
+        JsonElement[] textures, int imageCount, JsonElement[] samplers)
+    {
+        if (!material.TryGetProperty("pbrMetallicRoughness", out var pbr) ||
+            !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
+            !TryGetTextureCoordinates(info, out int channel, out var transform) ||
+            !TryGetIndex(info, "index", textures.Length, out int textureIndex))
+            return null;
+
+        var texture = textures[textureIndex];
+        if (!TryGetIndex(texture, "source", imageCount, out int imageIndex) ||
+            (texture.TryGetProperty("sampler", out _) &&
+                (!TryGetIndex(texture, "sampler", samplers.Length, out int samplerIndex) || !UsesRepeat(samplers[samplerIndex]))))
+            return null;
+        return new BaseColorTextureInfo(channel, transform, imageIndex);
+    }
+
+    private static bool TryGetTextureCoordinates(JsonElement info, out int channel, out TextureTransform? transform)
     {
         transform = null;
-        bool coreUsesUv0 = !info.TryGetProperty("texCoord", out var channel) ||
-            (TryGetGltfInt(channel, out int coreChannel) && coreChannel == 0);
+        channel = 0;
+        bool validCoreChannel = !info.TryGetProperty("texCoord", out var core) ||
+            (TryGetGltfInt(core, out channel) && channel >= 0);
         if (!info.TryGetProperty("extensions", out var extensions) || extensions.ValueKind != JsonValueKind.Object ||
             !extensions.TryGetProperty("KHR_texture_transform", out var extension))
-            return coreUsesUv0;
+            return validCoreChannel;
 
         if (extension.ValueKind != JsonValueKind.Object) return false;
         if (extension.TryGetProperty("texCoord", out var channelOverride))
         {
-            // An unsupported optional override can use the already transformed core coordinates.
-            if (!TryGetGltfInt(channelOverride, out int overrideIndex) || overrideIndex != 0) return coreUsesUv0;
+            // An invalid optional override can still use the pre-transformed core coordinates.
+            if (!TryGetGltfInt(channelOverride, out int overrideIndex) || overrideIndex < 0)
+                return validCoreChannel;
+            channel = overrideIndex;
         }
-        else if (!coreUsesUv0)
+        else if (!validCoreChannel)
         {
             return false;
         }
@@ -690,11 +761,13 @@ public static class GlbSceneReader
         }
     }
 
+    private readonly record struct BaseColorTextureInfo(int Channel, TextureTransform? Transform, int ImageIndex);
+
     private readonly record struct TextureTransform(Vector2d Offset, Vector2d Scale, double Cos, double Sin)
     {
-        public Vector2d[]? Bake(IReadOnlyList<Vector2d> uvs)
+        public Vector2d[]? Bake(Vector2d[] uvs)
         {
-            var baked = new Vector2d[uvs.Count];
+            var baked = new Vector2d[uvs.Length];
             for (int i = 0; i < baked.Length; i++)
             {
                 double u = uvs[i].X * Scale.X;

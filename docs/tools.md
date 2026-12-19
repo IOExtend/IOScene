@@ -33,17 +33,17 @@ position or normal accessor can expand to at most 256 MiB of scene vectors. Unsi
 support sparse replacements over dense data or implicit zeros. For indices with an implicit base, the decoded list
 and the explicit indices generated for loops, strips or fans share a 256 MiB limit. A JSON-only GLB
 with no buffers can use implicit-zero positions and indices without a binary chunk.
-Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has supported UV0
+Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has the supported UV set referenced by the texture
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
 The base colour defaults to opaque white when the material has no base colour factor or the primitive specifies no material.
 A primitive with no material reference shares a scene material with the glTF default roughness and metallic factors (1 each).
 For opaque materials, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
 original PNG bytes. If an opaque PNG cannot be processed, including images whose alpha processing would exceed
 256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.
-Optional `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into UV0
-before converting the UV origin. An unsupported optional coordinate override falls back to the core UV0 coordinates
-when the texture specifies them.
-External and data URIs, additional coordinate sets, other maps and clamp/mirror wrapping are not imported.
+Optional `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into the selected UV set
+before converting the UV origin. IOScene retains just one set per primitive: the set used by the base-color
+texture, or `TEXCOORD_0` when no supported base-color texture is bound.
+External and data URIs, other maps and clamp/mirror wrapping are not imported.
 It flattens the node placements into one model and imports all seven core primitive modes: points, lines,
 line loops and strips, triangles, triangle strips and fans. Loops, strips and fans are expanded into explicit
 line pairs or consistently wound triangles without changing the vertex attributes. Files declaring
