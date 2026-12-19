@@ -8,7 +8,7 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports standard glTF 2.0 Binary (.glb) files into a scene with one model: one geometry per
 /// mesh primitive, one element per node that draws a mesh, and one instance per primitive of that node, with the
-/// node's world transform converted from glTF's Y-up to the scene's Z-up. Positions, normals, primitive indices and the first
+/// node's world transform converted from glTF's Y-up to the scene's Z-up. Positions, normals, primitive indices and the selected
 /// texture coordinate set support sparse replacements. The UV origin is converted from glTF's top to the scene's bottom.
 /// </summary>
 public static class GlbSceneReader
@@ -157,6 +157,7 @@ public static class GlbSceneReader
 
         // Parse meshes lazily: one geometry per (mesh, primitive), one instance per primitive of a node occurrence.
         var meshElements = root.TryGetProperty("meshes", out var meshesEl) ? meshesEl.EnumerateArray().ToArray() : [];
+        var geometryAttributes = new List<JsonElement>();
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
         int? defaultMaterialId = null;
@@ -225,6 +226,7 @@ public static class GlbSceneReader
                         if (normals is not null && normals.Count != positions.Count)
                             throw new InvalidDataException("GLB normal and position counts differ.");
                         geometryId = doc.Geometries.Count;
+                        geometryAttributes.Add(attrs);
                         doc.Geometries.Add(new SceneGeometry
                         {
                             Id = geometryId.Value,
@@ -330,7 +332,7 @@ public static class GlbSceneReader
             for (int i = 0; i < meshElements.Length; i++) Instantiate(i, Transform3d.Identity, null);
         }
 
-        ImportBaseColorTextures(doc, root, materialElements, bufferViews, binBuffer);
+        ImportBaseColorTextures(doc, root, materialElements, geometryAttributes, accessors, bufferViews, binBuffer);
         // Both the accessor reader and the texture bake produce owned arrays in glTF coordinates.
         foreach (var geometry in doc.Geometries)
             if (geometry.UVs is Vector2d[] uvs)
@@ -538,7 +540,7 @@ public static class GlbSceneReader
     }
 
     private static void ImportBaseColorTextures(SceneDocument doc, JsonElement root,
-        JsonElement[] materials, JsonElement[] views, byte[] data)
+        JsonElement[] materials, List<JsonElement> geometryAttributes, JsonElement[] accessors, JsonElement[] views, byte[] data)
     {
         if (materials.Length == 0 ||
             !root.TryGetProperty("textures", out var texturesEl) || texturesEl.ValueKind != JsonValueKind.Array ||
@@ -551,18 +553,24 @@ public static class GlbSceneReader
         var embeddedImages = new Dictionary<int, SceneTexture?>();
         var opaqueImages = new Dictionary<SceneTexture, SceneTexture?>();
         var addedTextures = new HashSet<SceneTexture>();
-        var resolvedMaterials = new HashSet<int>();
-        var textureTransforms = new Dictionary<int, TextureTransform>();
+        var texturedGeometries = new HashSet<int>();
+        var visitedGeometries = new HashSet<int>();
 
         foreach (var instance in doc.Instances)
         {
             if (instance.MaterialId is not int mid || (uint)mid >= (uint)materials.Length ||
-                doc.Geometries[instance.GeometryId].UVs is null ||
-                !resolvedMaterials.Add(mid)) continue;
+                !visitedGeometries.Add(instance.GeometryId)) continue;
             if (!materials[mid].TryGetProperty("pbrMetallicRoughness", out var pbr) ||
                 !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
-                !TryGetUv0Transform(info, out var transform) ||
+                !TryGetTextureCoordinates(info, out int channel, out var transform) ||
                 !TryGetIndex(info, "index", textures.Length, out int textureIndex))
+                continue;
+
+            var geometry = doc.Geometries[instance.GeometryId];
+            var attrs = geometryAttributes[instance.GeometryId];
+            JsonElement alternateAccessor = default;
+            if (channel == 0 ? geometry.UVs is null :
+                !attrs.TryGetProperty("TEXCOORD_" + channel.ToString(CultureInfo.InvariantCulture), out alternateAccessor))
                 continue;
 
             var texture = textures[textureIndex];
@@ -592,38 +600,31 @@ public static class GlbSceneReader
             }
             if (sceneTexture is null) continue;
 
+            var uvs = channel == 0 ? geometry.UVs :
+                ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, geometry.Vertices.Count);
+            if (uvs is null) continue;
+            if (transform is { } bake)
+            {
+                uvs = bake.Bake(uvs);
+                if (uvs is null) continue;
+            }
+            geometry.UVs = uvs;
+            texturedGeometries.Add(geometry.Id);
+
             if (addedTextures.Add(sceneTexture))
             {
                 sceneTexture.Id = doc.Textures.Count;
                 doc.Textures.Add(sceneTexture);
             }
             doc.Materials[mid].TextureId = sceneTexture.Id;
-            if (transform.HasValue) textureTransforms.Add(mid, transform.Value);
         }
 
-        // The same source material can also be used by a primitive with no representable UV0.
-        // Keep its tint on that geometry, but don't bind an image the scene writer cannot sample.
+        // Keep the material tint, but do not sample a different UV set when the requested one is missing.
         var untexturedVariants = new Dictionary<int, int>();
-        var transformedGeometries = new Dictionary<int, bool>();
         foreach (var instance in doc.Instances)
         {
-            if (instance.MaterialId is not int mid || doc.Materials[mid].TextureId is null) continue;
-            var geometry = doc.Geometries[instance.GeometryId];
-            if (geometry.UVs is { } uvs)
-            {
-                if (!textureTransforms.TryGetValue(mid, out var transform)) continue;
-                // A primitive has one material, but its geometry may be shared by many nodes.
-                if (!transformedGeometries.TryGetValue(geometry.Id, out bool transformed))
-                {
-                    if (transform.Bake(uvs) is { } baked)
-                    {
-                        geometry.UVs = baked;
-                        transformed = true;
-                    }
-                    transformedGeometries.Add(geometry.Id, transformed);
-                }
-                if (transformed) continue;
-            }
+            if (instance.MaterialId is not int mid || doc.Materials[mid].TextureId is null ||
+                texturedGeometries.Contains(instance.GeometryId)) continue;
             if (!untexturedVariants.TryGetValue(mid, out int fallbackId))
             {
                 var source = doc.Materials[mid];
@@ -642,22 +643,25 @@ public static class GlbSceneReader
         }
     }
 
-    private static bool TryGetUv0Transform(JsonElement info, out TextureTransform? transform)
+    private static bool TryGetTextureCoordinates(JsonElement info, out int channel, out TextureTransform? transform)
     {
         transform = null;
-        bool coreUsesUv0 = !info.TryGetProperty("texCoord", out var channel) ||
-            (TryGetGltfInt(channel, out int coreChannel) && coreChannel == 0);
+        channel = 0;
+        bool validCoreChannel = !info.TryGetProperty("texCoord", out var core) ||
+            (TryGetGltfInt(core, out channel) && channel >= 0);
         if (!info.TryGetProperty("extensions", out var extensions) || extensions.ValueKind != JsonValueKind.Object ||
             !extensions.TryGetProperty("KHR_texture_transform", out var extension))
-            return coreUsesUv0;
+            return validCoreChannel;
 
         if (extension.ValueKind != JsonValueKind.Object) return false;
         if (extension.TryGetProperty("texCoord", out var channelOverride))
         {
-            // An unsupported optional override can use the already transformed core coordinates.
-            if (!TryGetGltfInt(channelOverride, out int overrideIndex) || overrideIndex != 0) return coreUsesUv0;
+            // An invalid optional override can still use the pre-transformed core coordinates.
+            if (!TryGetGltfInt(channelOverride, out int overrideIndex) || overrideIndex < 0)
+                return validCoreChannel;
+            channel = overrideIndex;
         }
-        else if (!coreUsesUv0)
+        else if (!validCoreChannel)
         {
             return false;
         }
