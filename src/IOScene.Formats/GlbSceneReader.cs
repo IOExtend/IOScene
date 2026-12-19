@@ -555,30 +555,29 @@ public static class GlbSceneReader
         var addedTextures = new HashSet<SceneTexture>();
         var texturedGeometries = new HashSet<int>();
         var visitedGeometries = new HashSet<int>();
+        var resolvedMaterials = new Dictionary<int, BaseColorTextureInfo?>();
 
         foreach (var instance in doc.Instances)
         {
             if (instance.MaterialId is not int mid || (uint)mid >= (uint)materials.Length ||
                 !visitedGeometries.Add(instance.GeometryId)) continue;
-            if (!materials[mid].TryGetProperty("pbrMetallicRoughness", out var pbr) ||
-                !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
-                !TryGetTextureCoordinates(info, out int channel, out var transform) ||
-                !TryGetIndex(info, "index", textures.Length, out int textureIndex))
-                continue;
+            if (!resolvedMaterials.TryGetValue(mid, out var materialTexture))
+            {
+                materialTexture = ResolveBaseColorTexture(materials[mid], textures, images.Length, samplers);
+                resolvedMaterials.Add(mid, materialTexture);
+            }
+            if (materialTexture is not { } source) continue;
 
             var geometry = doc.Geometries[instance.GeometryId];
             var attrs = geometryAttributes[instance.GeometryId];
             JsonElement alternateAccessor = default;
-            if (channel == 0 ? geometry.UVs is null :
-                !attrs.TryGetProperty("TEXCOORD_" + channel.ToString(CultureInfo.InvariantCulture), out alternateAccessor))
+            if (source.Channel == 0 ? geometry.UVs is null :
+                !attrs.TryGetProperty("TEXCOORD_" + source.Channel.ToString(CultureInfo.InvariantCulture), out alternateAccessor))
                 continue;
 
-            var texture = textures[textureIndex];
-            if (!TryGetIndex(texture, "source", images.Length, out int imageIndex) ||
-                (texture.TryGetProperty("sampler", out _) &&
-                    (!TryGetIndex(texture, "sampler", samplers.Length, out int samplerIndex) || !UsesRepeat(samplers[samplerIndex]))))
-                continue;
-
+            int channel = source.Channel;
+            var transform = source.Transform;
+            int imageIndex = source.ImageIndex;
             if (!embeddedImages.TryGetValue(imageIndex, out var sceneTexture))
             {
                 sceneTexture = ReadEmbeddedTexture(images[imageIndex], views, data);
@@ -643,6 +642,23 @@ public static class GlbSceneReader
         }
     }
 
+    private static BaseColorTextureInfo? ResolveBaseColorTexture(JsonElement material,
+        JsonElement[] textures, int imageCount, JsonElement[] samplers)
+    {
+        if (!material.TryGetProperty("pbrMetallicRoughness", out var pbr) ||
+            !pbr.TryGetProperty("baseColorTexture", out var info) || info.ValueKind != JsonValueKind.Object ||
+            !TryGetTextureCoordinates(info, out int channel, out var transform) ||
+            !TryGetIndex(info, "index", textures.Length, out int textureIndex))
+            return null;
+
+        var texture = textures[textureIndex];
+        if (!TryGetIndex(texture, "source", imageCount, out int imageIndex) ||
+            (texture.TryGetProperty("sampler", out _) &&
+                (!TryGetIndex(texture, "sampler", samplers.Length, out int samplerIndex) || !UsesRepeat(samplers[samplerIndex]))))
+            return null;
+        return new BaseColorTextureInfo(channel, transform, imageIndex);
+    }
+
     private static bool TryGetTextureCoordinates(JsonElement info, out int channel, out TextureTransform? transform)
     {
         transform = null;
@@ -693,6 +709,8 @@ public static class GlbSceneReader
             return token.ValueKind == JsonValueKind.Number && token.TryGetDouble(out result) && double.IsFinite(result);
         }
     }
+
+    private readonly record struct BaseColorTextureInfo(int Channel, TextureTransform? Transform, int ImageIndex);
 
     private readonly record struct TextureTransform(Vector2d Offset, Vector2d Scale, double Cos, double Sin)
     {
