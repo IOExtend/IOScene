@@ -7,6 +7,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [Unreleased]
 
 ### Fixed
+- Preserve embedded GLB base-color textures that use a non-default UV set, including optional texture transforms.
 - GLB import retains positioned instances of implicit-zero geometry in JSON-only files.
 - GLB import uses the glTF roughness and metallic defaults for declared materials with omitted factors.
 - GLB import preserves the glTF default roughness and metallic factors when a primitive has no material reference.
