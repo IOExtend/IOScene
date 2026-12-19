@@ -218,10 +218,6 @@ public static class GlbSceneReader
                             normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
                         }
 
-                        var uvs = attrs.TryGetProperty("TEXCOORD_0", out var uvAccIdx)
-                            ? ReadUvAccessor(uvAccIdx.GetInt32(), accessors, bufferViews, binBuffer, positions.Count)
-                            : null;
-
                         if (indices.Any(index => (uint)index >= positions.Count))
                             throw new InvalidDataException("GLB primitive indices are invalid.");
                         var (topology, expandedIndices) = ExpandPrimitive(mode, indices);
@@ -236,7 +232,6 @@ public static class GlbSceneReader
                             Vertices = positions,
                             Indices = expandedIndices,
                             Normals = normals,
-                            UVs = uvs
                         });
                     }
 
@@ -270,8 +265,13 @@ public static class GlbSceneReader
                 }
 
                 // A primitive has one material, so its geometry is bound once however many nodes share it.
-                if (newGeometry && matId is int textureMaterialId)
-                    textureBinder?.Bind(doc.Geometries[geometryId.Value], attrs, textureMaterialId);
+                if (newGeometry)
+                {
+                    var geometry = doc.Geometries[geometryId.Value];
+                    geometry.UVs = textureBinder is not null && matId is int textureMaterialId
+                        ? textureBinder.ReadCoordinates(attrs, geometry.Vertices.Count, geometry.Id, textureMaterialId)
+                        : ReadPrimaryUvs(attrs, accessors, bufferViews, binBuffer, geometry.Vertices.Count);
+                }
 
                 if (element is null)
                 {
@@ -495,6 +495,11 @@ public static class GlbSceneReader
         }
     }
 
+    private static Vector2d[]? ReadPrimaryUvs(JsonElement attributes, JsonElement[] accessors, JsonElement[] views,
+        byte[] data, int positionCount) => attributes.TryGetProperty("TEXCOORD_0", out var index)
+            ? ReadUvAccessor(index.GetInt32(), accessors, views, data, positionCount)
+            : null;
+
     private static Vector2d[]? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
         int positionCount)
     {
@@ -592,24 +597,23 @@ public static class GlbSceneReader
                 imagesEl.EnumerateArray().ToArray(), samplers, accessors, views, data);
         }
 
-        /// <summary>Binds the material's image to a new geometry and gives it the selected texture coordinates.</summary>
-        public void Bind(SceneGeometry geometry, JsonElement attributes, int materialId)
+        /// <summary>Reads the texture's selected coordinates or the primary coordinates for untextured geometry.</summary>
+        public Vector2d[]? ReadCoordinates(JsonElement attributes, int positionCount, int geometryId, int materialId)
         {
-            if ((uint)materialId >= (uint)materials.Length) return;
+            if ((uint)materialId >= (uint)materials.Length) return ReadPrimary();
             if (!resolvedMaterials.TryGetValue(materialId, out var materialTexture))
             {
                 materialTexture = ResolveBaseColorTexture(materials[materialId], textures, images.Length, samplers);
                 resolvedMaterials.Add(materialId, materialTexture);
             }
-            if (materialTexture is not { } source) return;
+            if (materialTexture is not { } source) return ReadPrimary();
 
+            // The primary set is only needed here if it is selected. Otherwise defer it until fallback.
+            var primaryUvs = source.Channel == 0 ? ReadPrimary() : null;
             JsonElement alternateAccessor = default;
-            if (source.Channel == 0 ? geometry.UVs is null :
+            if (source.Channel == 0 ? primaryUvs is null :
                 !attributes.TryGetProperty("TEXCOORD_" + source.Channel.ToString(CultureInfo.InvariantCulture), out alternateAccessor))
-            {
-                (unsampledGeometries ??= new()).Add(geometry.Id);
-                return;
-            }
+                return KeepUntextured();
 
             if (!embeddedImages.TryGetValue(source.ImageIndex, out var sceneTexture))
             {
@@ -631,17 +635,12 @@ public static class GlbSceneReader
                 sceneTexture = opaqueTexture;
             }
             // No readable image: this material cannot be textured, whatever its geometry offers.
-            if (sceneTexture is null) return;
+            if (sceneTexture is null) return Fallback();
 
-            var uvs = source.Channel == 0 ? geometry.UVs :
-                ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, geometry.Vertices.Count);
+            var uvs = source.Channel == 0 ? primaryUvs :
+                ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, positionCount);
             if (uvs is not null && source.Transform is { } bake) uvs = bake.Bake(uvs);
-            if (uvs is null)
-            {
-                (unsampledGeometries ??= new()).Add(geometry.Id);
-                return;
-            }
-            geometry.UVs = uvs;
+            if (uvs is null) return KeepUntextured();
 
             if (addedTextures.Add(sceneTexture))
             {
@@ -649,6 +648,17 @@ public static class GlbSceneReader
                 doc.Textures.Add(sceneTexture);
             }
             doc.Materials[materialId].TextureId = sceneTexture.Id;
+            return uvs;
+
+            Vector2d[]? ReadPrimary() => ReadPrimaryUvs(attributes, accessors, views, data, positionCount);
+
+            Vector2d[]? Fallback() => source.Channel == 0 ? primaryUvs : ReadPrimary();
+
+            Vector2d[]? KeepUntextured()
+            {
+                (unsampledGeometries ??= new()).Add(geometryId);
+                return Fallback();
+            }
         }
 
         /// <summary>
@@ -755,9 +765,9 @@ public static class GlbSceneReader
 
     private readonly record struct TextureTransform(Vector2d Offset, Vector2d Scale, double Cos, double Sin)
     {
-        public Vector2d[]? Bake(IReadOnlyList<Vector2d> uvs)
+        public Vector2d[]? Bake(Vector2d[] uvs)
         {
-            var baked = new Vector2d[uvs.Count];
+            var baked = new Vector2d[uvs.Length];
             for (int i = 0; i < baked.Length; i++)
             {
                 double u = uvs[i].X * Scale.X;

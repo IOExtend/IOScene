@@ -396,6 +396,49 @@ public class GlbTextureImportTests
         Assert.Equal(expected, roundTrip.Geometries[0].UVs);
     }
 
+    [Fact]
+    public void Load_DoesNotAllocateUnusedPrimaryUvsWhenBindingAlternateUvs()
+    {
+        const int vertexCount = 32_768;
+        byte[] glb = CreateSource("image/png", Convert.FromBase64String(Png));
+        using var withPrimary = CreateInput(includePrimary: true);
+        using var withoutPrimary = CreateInput(includePrimary: false);
+        // Warm both paths before comparing thread-local allocation rather than elapsed time.
+        GlbSceneReader.Load(withPrimary);
+        GlbSceneReader.Load(withoutPrimary);
+        withPrimary.Position = withoutPrimary.Position = 0;
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var withPrimaryScene = GlbSceneReader.Load(withPrimary);
+        long withPrimaryBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var withoutPrimaryScene = GlbSceneReader.Load(withoutPrimary);
+        long withoutPrimaryBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.NotNull(withPrimaryScene.Materials[0].TextureId);
+        Assert.NotNull(withoutPrimaryScene.Materials[0].TextureId);
+        Assert.Equal(withoutPrimaryScene.Geometries[0].UVs, withPrimaryScene.Geometries[0].UVs);
+        // Allow small differences in JSON parsing, but not an extra Vector2d per vertex.
+        Assert.True(withPrimaryBytes - withoutPrimaryBytes < vertexCount * 8,
+            $"Import allocated {withPrimaryBytes - withoutPrimaryBytes} extra bytes with unused UV0.");
+
+        MemoryStream CreateInput(bool includePrimary) => RewriteGlb(glb, root =>
+        {
+            root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["texCoord"] = 1;
+            var attributes = root["meshes"]![0]!["primitives"]![0]!["attributes"]!.AsObject();
+            var accessors = root["accessors"]!.AsArray();
+            foreach (string name in new[] { "POSITION", "TEXCOORD_0" })
+            {
+                var accessor = accessors[attributes[name]!.GetValue<int>()]!.AsObject();
+                accessor.Remove("bufferView");
+                accessor.Remove("byteOffset");
+                accessor["count"] = vertexCount;
+            }
+            attributes["TEXCOORD_1"] = attributes["TEXCOORD_0"]!.DeepClone();
+            if (!includePrimary) attributes.Remove("TEXCOORD_0");
+        });
+    }
+
     [Theory]
     [InlineData("0e0", true)]
     [InlineData("0.0000000000000000000000000000001", false)]
