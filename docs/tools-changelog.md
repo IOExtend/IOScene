@@ -1,5 +1,21 @@
 # IOScene tools changelog
 
+## [0.1.0-preview.3]
+
+### Added
+
+- IOScene.Formats imports embedded GLB base-colour textures, UV0 and texture transforms, sparse geometry and indices, and connected primitive modes.
+- IOCoord grid queries use curved and segmented axes when the scene supplies them.
+
+### Fixed
+
+- OBJ import triangulates concave faces and retains UVs. OBJ export preserves UVs and normals.
+- GLB import preserves colour and opacity according to the material and sampler and keeps the glTF base-colour defaults.
+- GLB import retains positioned instances of implicit-zero geometry in JSON-only files.
+- GLB import uses the glTF roughness and metallic defaults for declared materials with omitted factors.
+- GLB import preserves the glTF default roughness and metallic factors when a primitive has no material reference.
+- GLB export keeps the direction of finite nonzero normals even when their original length is very small or large.
+
 ## [0.1.0-preview.2]
 
 - Rebuilds both tools against IOScene 0.1.2 and publishes the current `IOCoord` API, including the `SceneClash`
