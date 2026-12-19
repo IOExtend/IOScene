@@ -1,4 +1,9 @@
 # IOScene tools changelog
+## [Unreleased]
+
+### Fixed
+
+- Preserve embedded GLB base-color textures that use a non-default UV set, including optional texture transforms.
 
 ## [0.1.0-preview.2]
 
