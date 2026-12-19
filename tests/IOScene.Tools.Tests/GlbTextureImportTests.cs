@@ -141,6 +141,36 @@ public class GlbTextureImportTests
         Assert.True(output.Length > 0);
     }
 
+    [Fact]
+    public void Load_AnUnsupportedSelectedUvAccessorLeavesThatPrimitiveUntextured()
+    {
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["texCoord"] = 1;
+            root["meshes"]![1]!["primitives"]![0]!["material"] = 0;
+            var accessors = root["accessors"]!.AsArray();
+            var supported = root["meshes"]![0]!["primitives"]![0]!["attributes"]!;
+            supported["TEXCOORD_1"] = supported["TEXCOORD_0"]!.DeepClone();
+            var unsupported = root["meshes"]![1]!["primitives"]![0]!["attributes"]!;
+            // A 32-bit integer coordinate has no meaning for a texture, so that set cannot be sampled.
+            var invalidSet = accessors[unsupported["TEXCOORD_0"]!.GetValue<int>()]!.DeepClone();
+            invalidSet["componentType"] = 5125;
+            unsupported["TEXCOORD_1"] = accessors.Count;
+            accessors.Add(invalidSet);
+        });
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var texture = Assert.Single(scene.Textures);
+        var textured = Assert.Single(scene.Materials, m => m.Id == scene.Instances[0].MaterialId);
+        var fallback = Assert.Single(scene.Materials, m => m.Id == scene.Instances[1].MaterialId);
+        Assert.NotEqual(textured.Id, fallback.Id);
+        Assert.Equal(texture.Id, textured.TextureId);
+        Assert.Null(fallback.TextureId);
+        Assert.Equal(textured.Color, fallback.Color);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("OPAQUE")]

@@ -157,7 +157,8 @@ public static class GlbSceneReader
 
         // Parse meshes lazily: one geometry per (mesh, primitive), one instance per primitive of a node occurrence.
         var meshElements = root.TryGetProperty("meshes", out var meshesEl) ? meshesEl.EnumerateArray().ToArray() : [];
-        var geometryAttributes = new List<JsonElement>();
+        // Binds each geometry's base-color image as soon as the geometry exists, so no per-geometry state outlives it.
+        var textureBinder = BaseColorTextureBinder.Create(doc, root, materialElements, accessors, bufferViews, binBuffer);
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
         int? defaultMaterialId = null;
@@ -185,6 +186,7 @@ public static class GlbSceneReader
                     continue;
                 }
 
+                bool newGeometry = false;
                 if (!geometryIds.TryGetValue((meshIndex, primIndex), out int? geometryId))
                 {
                     var positions = ReadVec3Accessor(posAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
@@ -226,7 +228,7 @@ public static class GlbSceneReader
                         if (normals is not null && normals.Count != positions.Count)
                             throw new InvalidDataException("GLB normal and position counts differ.");
                         geometryId = doc.Geometries.Count;
-                        geometryAttributes.Add(attrs);
+                        newGeometry = true;
                         doc.Geometries.Add(new SceneGeometry
                         {
                             Id = geometryId.Value,
@@ -266,6 +268,10 @@ public static class GlbSceneReader
                     }
                     matId = defaultMaterialId;
                 }
+
+                // A primitive has one material, so its geometry is bound once however many nodes share it.
+                if (newGeometry && matId is int textureMaterialId)
+                    textureBinder?.Bind(doc.Geometries[geometryId.Value], attrs, textureMaterialId);
 
                 if (element is null)
                 {
@@ -332,7 +338,7 @@ public static class GlbSceneReader
             for (int i = 0; i < meshElements.Length; i++) Instantiate(i, Transform3d.Identity, null);
         }
 
-        ImportBaseColorTextures(doc, root, materialElements, geometryAttributes, accessors, bufferViews, binBuffer);
+        textureBinder?.KeepUnsampledGeometryUntextured();
         // Both the accessor reader and the texture bake produce owned arrays in glTF coordinates.
         foreach (var geometry in doc.Geometries)
             if (geometry.UVs is Vector2d[] uvs)
@@ -539,52 +545,79 @@ public static class GlbSceneReader
         };
     }
 
-    private static void ImportBaseColorTextures(SceneDocument doc, JsonElement root,
-        JsonElement[] materials, List<JsonElement> geometryAttributes, JsonElement[] accessors, JsonElement[] views, byte[] data)
+    /// <summary>
+    /// Binds a material's embedded base-color image to the geometries that can supply the texture coordinate set
+    /// the material selects. It works on one geometry at a time and keeps state only for geometries that cannot be sampled.
+    /// </summary>
+    private sealed class BaseColorTextureBinder
     {
-        if (materials.Length == 0 ||
-            !root.TryGetProperty("textures", out var texturesEl) || texturesEl.ValueKind != JsonValueKind.Array ||
-            !root.TryGetProperty("images", out var imagesEl) || imagesEl.ValueKind != JsonValueKind.Array) return;
+        private readonly SceneDocument doc;
+        private readonly JsonElement[] materials;
+        private readonly JsonElement[] textures;
+        private readonly JsonElement[] images;
+        private readonly JsonElement[] samplers;
+        private readonly JsonElement[] accessors;
+        private readonly JsonElement[] views;
+        private readonly byte[] data;
+        private readonly Dictionary<int, SceneTexture?> embeddedImages = new();
+        private readonly Dictionary<SceneTexture, SceneTexture?> opaqueImages = new();
+        private readonly HashSet<SceneTexture> addedTextures = new();
+        private readonly Dictionary<int, BaseColorTextureInfo?> resolvedMaterials = new();
+        // Geometries of a textured material that lack the selected coordinates. Stays null for ordinary files.
+        private HashSet<int>? unsampledGeometries;
 
-        var textures = texturesEl.EnumerateArray().ToArray();
-        var images = imagesEl.EnumerateArray().ToArray();
-        var samplers = root.TryGetProperty("samplers", out var samplersEl) && samplersEl.ValueKind == JsonValueKind.Array
-            ? samplersEl.EnumerateArray().ToArray() : [];
-        var embeddedImages = new Dictionary<int, SceneTexture?>();
-        var opaqueImages = new Dictionary<SceneTexture, SceneTexture?>();
-        var addedTextures = new HashSet<SceneTexture>();
-        var texturedGeometries = new HashSet<int>();
-        var visitedGeometries = new HashSet<int>();
-        var resolvedMaterials = new Dictionary<int, BaseColorTextureInfo?>();
-
-        foreach (var instance in doc.Instances)
+        private BaseColorTextureBinder(SceneDocument doc, JsonElement[] materials, JsonElement[] textures, JsonElement[] images,
+            JsonElement[] samplers, JsonElement[] accessors, JsonElement[] views, byte[] data)
         {
-            if (instance.MaterialId is not int mid || (uint)mid >= (uint)materials.Length ||
-                !visitedGeometries.Add(instance.GeometryId)) continue;
-            if (!resolvedMaterials.TryGetValue(mid, out var materialTexture))
-            {
-                materialTexture = ResolveBaseColorTexture(materials[mid], textures, images.Length, samplers);
-                resolvedMaterials.Add(mid, materialTexture);
-            }
-            if (materialTexture is not { } source) continue;
+            this.doc = doc;
+            this.materials = materials;
+            this.textures = textures;
+            this.images = images;
+            this.samplers = samplers;
+            this.accessors = accessors;
+            this.views = views;
+            this.data = data;
+        }
 
-            var geometry = doc.Geometries[instance.GeometryId];
-            var attrs = geometryAttributes[instance.GeometryId];
+        public static BaseColorTextureBinder? Create(SceneDocument doc, JsonElement root,
+            JsonElement[] materials, JsonElement[] accessors, JsonElement[] views, byte[] data)
+        {
+            if (materials.Length == 0 ||
+                !root.TryGetProperty("textures", out var texturesEl) || texturesEl.ValueKind != JsonValueKind.Array ||
+                !root.TryGetProperty("images", out var imagesEl) || imagesEl.ValueKind != JsonValueKind.Array) return null;
+
+            var samplers = root.TryGetProperty("samplers", out var samplersEl) && samplersEl.ValueKind == JsonValueKind.Array
+                ? samplersEl.EnumerateArray().ToArray() : [];
+            return new BaseColorTextureBinder(doc, materials, texturesEl.EnumerateArray().ToArray(),
+                imagesEl.EnumerateArray().ToArray(), samplers, accessors, views, data);
+        }
+
+        /// <summary>Binds the material's image to a new geometry and gives it the selected texture coordinates.</summary>
+        public void Bind(SceneGeometry geometry, JsonElement attributes, int materialId)
+        {
+            if ((uint)materialId >= (uint)materials.Length) return;
+            if (!resolvedMaterials.TryGetValue(materialId, out var materialTexture))
+            {
+                materialTexture = ResolveBaseColorTexture(materials[materialId], textures, images.Length, samplers);
+                resolvedMaterials.Add(materialId, materialTexture);
+            }
+            if (materialTexture is not { } source) return;
+
             JsonElement alternateAccessor = default;
             if (source.Channel == 0 ? geometry.UVs is null :
-                !attrs.TryGetProperty("TEXCOORD_" + source.Channel.ToString(CultureInfo.InvariantCulture), out alternateAccessor))
-                continue;
-
-            int channel = source.Channel;
-            var transform = source.Transform;
-            int imageIndex = source.ImageIndex;
-            if (!embeddedImages.TryGetValue(imageIndex, out var sceneTexture))
+                !attributes.TryGetProperty("TEXCOORD_" + source.Channel.ToString(CultureInfo.InvariantCulture), out alternateAccessor))
             {
-                sceneTexture = ReadEmbeddedTexture(images[imageIndex], views, data);
-                embeddedImages.Add(imageIndex, sceneTexture);
+                (unsampledGeometries ??= new()).Add(geometry.Id);
+                return;
             }
 
-            if (sceneTexture?.MimeType == "image/png" && IsOpaque(materials[mid]))
+            if (!embeddedImages.TryGetValue(source.ImageIndex, out var sceneTexture))
+            {
+                sceneTexture = ReadEmbeddedTexture(images[source.ImageIndex], views, data);
+                embeddedImages.Add(source.ImageIndex, sceneTexture);
+            }
+
+            if (sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]))
             {
                 if (!opaqueImages.TryGetValue(sceneTexture, out var opaqueTexture))
                 {
@@ -597,48 +630,56 @@ public static class GlbSceneReader
                 }
                 sceneTexture = opaqueTexture;
             }
-            if (sceneTexture is null) continue;
+            // No readable image: this material cannot be textured, whatever its geometry offers.
+            if (sceneTexture is null) return;
 
-            var uvs = channel == 0 ? geometry.UVs :
+            var uvs = source.Channel == 0 ? geometry.UVs :
                 ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, geometry.Vertices.Count);
-            if (uvs is null) continue;
-            if (transform is { } bake)
+            if (uvs is not null && source.Transform is { } bake) uvs = bake.Bake(uvs);
+            if (uvs is null)
             {
-                uvs = bake.Bake(uvs);
-                if (uvs is null) continue;
+                (unsampledGeometries ??= new()).Add(geometry.Id);
+                return;
             }
             geometry.UVs = uvs;
-            texturedGeometries.Add(geometry.Id);
 
             if (addedTextures.Add(sceneTexture))
             {
                 sceneTexture.Id = doc.Textures.Count;
                 doc.Textures.Add(sceneTexture);
             }
-            doc.Materials[mid].TextureId = sceneTexture.Id;
+            doc.Materials[materialId].TextureId = sceneTexture.Id;
         }
 
-        // Keep the material tint, but do not sample a different UV set when the requested one is missing.
-        var untexturedVariants = new Dictionary<int, int>();
-        foreach (var instance in doc.Instances)
+        /// <summary>
+        /// Keeps the material tint on geometry that cannot sample the bound image, instead of sampling a different
+        /// coordinate set. Call after all geometries are bound.
+        /// </summary>
+        public void KeepUnsampledGeometryUntextured()
         {
-            if (instance.MaterialId is not int mid || doc.Materials[mid].TextureId is null ||
-                texturedGeometries.Contains(instance.GeometryId)) continue;
-            if (!untexturedVariants.TryGetValue(mid, out int fallbackId))
+            if (unsampledGeometries is null) return;
+
+            var untexturedVariants = new Dictionary<int, int>();
+            foreach (var instance in doc.Instances)
             {
-                var source = doc.Materials[mid];
-                fallbackId = doc.Materials.Count;
-                doc.Materials.Add(new SceneMaterial
+                if (instance.MaterialId is not int mid || doc.Materials[mid].TextureId is null ||
+                    !unsampledGeometries.Contains(instance.GeometryId)) continue;
+                if (!untexturedVariants.TryGetValue(mid, out int fallbackId))
                 {
-                    Id = fallbackId,
-                    Name = source.Name,
-                    Color = source.Color,
-                    Roughness = source.Roughness,
-                    Metalness = source.Metalness,
-                });
-                untexturedVariants.Add(mid, fallbackId);
+                    var source = doc.Materials[mid];
+                    fallbackId = doc.Materials.Count;
+                    doc.Materials.Add(new SceneMaterial
+                    {
+                        Id = fallbackId,
+                        Name = source.Name,
+                        Color = source.Color,
+                        Roughness = source.Roughness,
+                        Metalness = source.Metalness,
+                    });
+                    untexturedVariants.Add(mid, fallbackId);
+                }
+                instance.MaterialId = fallbackId;
             }
-            instance.MaterialId = fallbackId;
         }
     }
 
