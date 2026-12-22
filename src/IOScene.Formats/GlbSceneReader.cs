@@ -200,16 +200,11 @@ public static class GlbSceneReader
                         if (prim.TryGetProperty("mode", out var modeProperty) && !TryGetGltfInt(modeProperty, out mode))
                             throw new InvalidDataException("GLB primitive mode must be a 32-bit integer.");
 
-                        List<int> indices;
+                        List<int>? indices = null;
                         if (prim.TryGetProperty("indices", out var indAccIdx))
                         {
                             int indexAccessor = ReadGltfInt(indAccIdx, "primitive.indices");
                             indices = ReadIndicesAccessor(indexAccessor, accessors, bufferViews, binBuffer, mode);
-                        }
-                        else
-                        {
-                            indices = new List<int>(positions.Count);
-                            for (int i = 0; i < positions.Count; i++) indices.Add(i);
                         }
 
                         List<Vector3d>? normals = null;
@@ -218,9 +213,9 @@ public static class GlbSceneReader
                             normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
                         }
 
-                        if (indices.Any(index => (uint)index >= positions.Count))
+                        if (indices is not null && indices.Any(index => (uint)index >= positions.Count))
                             throw new InvalidDataException("GLB primitive indices are invalid.");
-                        var (topology, expandedIndices) = ExpandPrimitive(mode, indices);
+                        var (topology, expandedIndices) = ExpandPrimitive(mode, indices, positions.Count);
                         if (normals is not null && normals.Count != positions.Count)
                             throw new InvalidDataException("GLB normal and position counts differ.");
                         geometryId = doc.Geometries.Count;
@@ -347,14 +342,16 @@ public static class GlbSceneReader
         return doc;
     }
 
-    private static (SceneTopology Topology, List<int> Indices) ExpandPrimitive(int mode, List<int> indices)
+    private static (SceneTopology Topology, IReadOnlyList<int> Indices) ExpandPrimitive(int mode, List<int>? indices, int vertexCount)
     {
-        int count = indices.Count;
+        int count = indices?.Count ?? vertexCount;
+        int Index(int i) => indices is null ? i : indices[i];
         if (mode is 0 or 1 or 4)
         {
             int group = mode == 4 ? 3 : mode == 1 ? 2 : 1;
             if (count % group != 0) throw new InvalidDataException("GLB primitive indices are invalid.");
-            return (mode == 4 ? SceneTopology.Triangles : mode == 1 ? SceneTopology.Lines : SceneTopology.Points, indices);
+            // IOScene represents non-indexed geometry with an empty index list.
+            return (mode == 4 ? SceneTopology.Triangles : mode == 1 ? SceneTopology.Lines : SceneTopology.Points, indices ?? []);
         }
 
         if (mode is 2 or 3)
@@ -365,8 +362,8 @@ public static class GlbSceneReader
             var segments = new List<int>(expandedCount);
             for (int i = 0; i < segmentCount; i++)
             {
-                segments.Add(indices[i]);
-                segments.Add(indices[(i + 1) % count]);
+                segments.Add(Index(i));
+                segments.Add(Index((i + 1) % count));
             }
             return (SceneTopology.Lines, segments);
         }
@@ -379,9 +376,9 @@ public static class GlbSceneReader
             {
                 // Strips alternate the first two corners; fans reuse the first vertex.
                 bool reverse = mode == 5 && (i & 1) != 0;
-                triangles.Add(indices[mode == 6 ? 0 : reverse ? i - 1 : i - 2]);
-                triangles.Add(indices[reverse ? i - 2 : i - 1]);
-                triangles.Add(indices[i]);
+                triangles.Add(Index(mode == 6 ? 0 : reverse ? i - 1 : i - 2));
+                triangles.Add(Index(reverse ? i - 2 : i - 1));
+                triangles.Add(Index(i));
             }
             return (SceneTopology.Triangles, triangles);
         }
