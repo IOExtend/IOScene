@@ -53,7 +53,8 @@ public class GlbSceneReaderTests
         var points = Assert.Single(scene.Geometries);
         Assert.Equal(SceneTopology.Points, points.Topology);
         Assert.Equal(Vector3d.Zero, Assert.Single(points.Vertices));
-        Assert.Equal(0, Assert.Single(points.Indices));
+        if (indexed) Assert.Equal(0, Assert.Single(points.Indices));
+        else Assert.Empty(points.Indices);
         Assert.Equal(2, scene.Instances.Count);
         Assert.Equal(new Vector3d(1, -3, 2), scene.Instances[0].Transform!.Value.Translation);
         Assert.Equal(new Vector3d(4, -6, 5), scene.Instances[1].Transform!.Value.Translation);

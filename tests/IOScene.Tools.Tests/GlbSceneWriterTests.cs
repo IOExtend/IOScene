@@ -131,6 +131,32 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
+    [InlineData(SceneTopology.Points)]
+    [InlineData(SceneTopology.Lines)]
+    [InlineData(SceneTopology.Triangles)]
+    public void ReadWrite_RetainsNonIndexedPrimitiveWithoutAnIndexBuffer(SceneTopology topology)
+    {
+        var scene = new SceneDocument();
+        var vertices = new Vector3d[] { Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ,
+            new(1, 2, 3), new(4, 5, 6) };
+        scene.AddMesh("Primitive", vertices, []);
+        scene.Geometries[0].Topology = topology;
+
+        using var input = new MemoryStream(Export(scene));
+        var restored = GlbSceneReader.Load(input);
+        var geometry = Assert.Single(restored.Geometries);
+        Assert.Equal(topology, geometry.Topology);
+        Assert.Equal(vertices, geometry.Vertices);
+        Assert.Empty(geometry.Indices);
+        Assert.Empty(restored.Validate());
+
+        using var json = ReadJson(Export(restored), out _);
+        var primitive = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0];
+        Assert.False(primitive.TryGetProperty("indices", out _));
+        Assert.Single(json.RootElement.GetProperty("accessors").EnumerateArray());
+    }
+
+    [Theory]
     [InlineData(SceneTopology.Points, 0)]
     [InlineData(SceneTopology.Lines, 1)]
     public void Write_EmitsNonTriangleTopologies(SceneTopology topology, int expected)
