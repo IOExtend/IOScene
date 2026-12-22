@@ -332,6 +332,31 @@ public class GlbTextureImportTests
     }
 
     [Fact]
+    public void Load_Keeps_Primary_Uvs_When_A_Later_Transformed_Vertex_Overflows()
+    {
+        const string extension = "KHR_texture_transform";
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            root["extensionsUsed"] = new JsonArray(extension);
+            root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!["extensions"] =
+                new JsonObject
+                {
+                    [extension] = new JsonObject
+                    {
+                        ["offset"] = new JsonArray(1.7e308, 0),
+                        ["scale"] = new JsonArray(1e308, 1),
+                    },
+                };
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Null(scene.Materials[scene.Instances[0].MaterialId!.Value].TextureId);
+        Assert.NotNull(scene.Materials[scene.Instances[1].MaterialId!.Value].TextureId);
+        Assert.Equal(new Vector2d[] { new(0, 0), new(1, 0), new(0, 1) }, scene.Geometries[0].UVs);
+        Assert.Empty(scene.Validate());
+    }
+
+    [Fact]
     public void Load_BakesTextureTransformBeforeChangingUvOrigin()
     {
         const float nativeV = 1e-20f;
