@@ -1,6 +1,10 @@
 # IOScene tools changelog
 ## [Unreleased]
 
+### Changed
+
+- GLB output uses 16-bit indices when all referenced values fit, halving the index buffer size.
+
 ### Fixed
 
 - Preserve complete OBJ object and group names across line continuations.

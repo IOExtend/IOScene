@@ -64,7 +64,8 @@ write an adjacent MTL library with effective colours and opacity.
 
 The writer emits [glTF 2.0 binary](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html) with the element tree,
 indexed and non-indexed triangles, lines and points, shared mesh buffers, and placements with rotation, translation,
-scale or reflection. The scene root rotates the metre-based geometry from Z up to glTF Y up. Materials carry
+scale or reflection. Index buffers use unsigned 16-bit components when all indices are below 65535, otherwise
+unsigned 32-bit components. The scene root rotates the metre-based geometry from Z up to glTF Y up. Materials carry
 linear base colours, opacity and PBR factors. PNG and JPEG textures are embedded with their UV repeat scales.
 The writer uses glTF's default opaque mode for fully opaque materials and uses blending when the tint is
 translucent or a PNG texture may contain transparency.
