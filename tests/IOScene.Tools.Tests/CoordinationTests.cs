@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Xml.Linq;
 using IOCoord;
+using IOScene.Formats;
 
 namespace IOScene.Tools.Tests;
 
@@ -43,6 +44,45 @@ public class CoordinationTests
         Assert.True(change.GeometryChanged);
         Assert.Equal("panel", change.SourceId);
         Assert.Equal(1, comparison.UnidentifiedRevision);
+    }
+
+    [Theory]
+    [InlineData(SceneTopology.Triangles)]
+    [InlineData(SceneTopology.Lines)]
+    [InlineData(SceneTopology.Points)]
+    public void Diff_UsesEffectiveIndicesRatherThanTheirStorage(SceneTopology topology)
+    {
+        var vertices = new Vector3d[] { new(0, 0, 0), new(2, 0, 0), new(0, 1, 0),
+            new(0, 0, 3), new(2, 0, 3), new(0, 1, 3) };
+        var before = new SceneDocument();
+        before.AddMesh("Part", vertices, []).SourceId = "part";
+        before.Geometries[0].Topology = topology;
+        var after = new SceneDocument();
+        after.AddMesh("Part", vertices, [0, 1, 2, 3, 4, 5]).SourceId = "part";
+        after.Geometries[0].Topology = topology;
+
+        // Identical primitive records, not merely identical bounds.
+        using var beforeObj = new StringWriter();
+        using var afterObj = new StringWriter();
+        ObjSceneWriter.Write(before, beforeObj);
+        ObjSceneWriter.Write(after, afterObj);
+        Assert.Equal(beforeObj.ToString(), afterObj.ToString());
+
+        Assert.Empty(SceneDiff.Compare(before, after).Changes);
+        Assert.Empty(SceneDiff.Compare(after, before).Changes);
+
+        after.Geometries[0].Indices = [1, 0, 2, 3, 4, 5];
+        Assert.True(Assert.Single(SceneDiff.Compare(before, after).Changes).GeometryChanged);
+        Assert.True(Assert.Single(SceneDiff.Compare(after, before).Changes).GeometryChanged);
+
+        after.Geometries[0].Indices = topology switch
+        {
+            SceneTopology.Triangles => [0, 1, 2],
+            SceneTopology.Lines => [0, 1],
+            _ => [0],
+        };
+        Assert.True(Assert.Single(SceneDiff.Compare(before, after).Changes).GeometryChanged);
+        Assert.True(Assert.Single(SceneDiff.Compare(after, before).Changes).GeometryChanged);
     }
 
     [Fact]

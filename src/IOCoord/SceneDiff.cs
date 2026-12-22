@@ -21,7 +21,7 @@ public enum SceneChangeKind
 /// <param name="Kind">Kind of finding.</param>
 /// <param name="MetadataChanged">Name, category, type name, kind or IFC GlobalId changed.</param>
 /// <param name="PropertiesChanged">Property sets or properties changed.</param>
-/// <param name="GeometryChanged">Ordered world vertices, indices or topology of the placements changed.</param>
+/// <param name="GeometryChanged">Ordered world vertices, effective indices or topology of the placements changed.</param>
 public sealed record SceneElementChange(string ModelKey, string SourceId, SceneChangeKind Kind,
     bool MetadataChanged = false, bool PropertiesChanged = false, bool GeometryChanged = false);
 
@@ -94,12 +94,28 @@ public static class SceneDiff
             var j = right.Current;
             var one = first.Geometries[i.GeometryId];
             var two = second.Geometries[j.GeometryId];
-            if (one.Topology != two.Topology || !one.Indices.SequenceEqual(two.Indices)) return false;
+            if (one.Topology != two.Topology || !SameIndices(one, two)) return false;
             var leftTransform = i.Transform ?? Transform3d.Identity;
             var rightTransform = j.Transform ?? Transform3d.Identity;
             if (!one.Vertices.Select(leftTransform.Apply).SequenceEqual(two.Vertices.Select(rightTransform.Apply))) return false;
         }
         return !right.MoveNext();
+    }
+
+    private static bool SameIndices(SceneGeometry a, SceneGeometry b)
+    {
+        if (a.Indices.Count != 0 && b.Indices.Count != 0)
+            return a.Indices.SequenceEqual(b.Indices);
+        if (a.Indices.Count == 0 && b.Indices.Count == 0)
+            return a.Vertices.Count == b.Vertices.Count;
+
+        // Empty indices consume the vertices in order: compare to the implicit sequence without allocating it.
+        var implicitGeometry = a.Indices.Count == 0 ? a : b;
+        var explicitIndices = a.Indices.Count == 0 ? b.Indices : a.Indices;
+        if (implicitGeometry.Vertices.Count != explicitIndices.Count) return false;
+        for (int i = 0; i < explicitIndices.Count; i++)
+            if (explicitIndices[i] != i) return false;
+        return true;
     }
 
     private sealed class SceneIndex

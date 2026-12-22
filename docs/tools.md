@@ -120,8 +120,9 @@ test uses oriented triangle solid angles. [Triangle solid angle](https://doi.org
 [generalized winding numbers](https://users.cs.utah.edu/~ladislav/jacobson13robust/jacobson13robust.pdf)
 
 `SceneDiff.Compare` matches elements by model key and source id. It compares names and types, ordered property sets,
-and ordered vertices and indices in scene coordinates. It reports elements without an identity separately and refuses
-duplicate persistent ids. The comparison uses exact geometry values.
+and ordered vertices in scene coordinates with effective index order. Explicit sequential indices and an empty
+index list are equivalent when they consume the same vertices in order. It reports elements without an identity
+separately and refuses duplicate persistent ids. The comparison uses exact geometry values.
 
 `SceneGrid.NearestLine` and `SceneGrid.NearestIntersection` query axes in the XY plane in metres. These methods use
 the coordinates stored in the scene and search straight lines only, as before. `NearestAxis` and
