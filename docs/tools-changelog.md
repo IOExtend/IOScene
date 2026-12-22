@@ -3,7 +3,7 @@
 
 ### Changed
 
-- GLB output uses 16-bit indices when all referenced values fit, halving the index buffer size.
+- GLB output uses 8- or 16-bit indices when all referenced values fit, reducing the index buffer size.
 - GLB import retains non-indexed points, lines and triangles without generating sequential index arrays.
 
 ### Fixed
