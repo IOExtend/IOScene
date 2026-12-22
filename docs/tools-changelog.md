@@ -3,6 +3,7 @@
 
 ### Fixed
 
+- Preserve complete OBJ object and group names across line continuations.
 - Avoid false geometry changes in revision comparisons when one scene uses implicit indices and the other
   uses the same explicit sequential indices.
 - Preserve embedded GLB base-color textures that use a non-default UV set, including optional texture transforms.

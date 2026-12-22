@@ -48,10 +48,10 @@ It flattens the node placements into one model and imports all seven core primit
 line loops and strips, triangles, triangle strips and fans. Loops, strips and fans are expanded into explicit
 line pairs or consistently wound triangles without changing the vertex attributes. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
-by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line and point records may use OBJ line continuations.
+by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line, point, object and group records may use OBJ line continuations.
 Concave faces with a simple planar boundary and up to 256 vertices are triangulated without filling their
 indentations. Convex faces, larger faces and faces the importer cannot subdivide retain fan triangulation.
-The reader ignores inline comments on those records before checking for continuations. It preserves per-corner normal
+The reader ignores inline comments on numeric geometry records before checking for continuations; object and group names retain their literal text. It preserves per-corner normal
 directions when every triangle corner in the group has a finite, nonzero normal. An unfinished normal record is unusable.
 Complete per-corner face texture coordinates are retained independently of normals, with seams preserved.
 An unusable texture-coordinate record still occupies its OBJ index.

@@ -117,10 +117,12 @@ public static class ObjSceneReader
                     if (vertex >= 0) pointIndices.Add(new(vertex, -1, -1));
                 }
             }
-            else if (span.StartsWith("o ") || span.StartsWith("g ") || span.StartsWith("o\t") || span.StartsWith("g\t"))
+            else if (IsGeometryRecord(span, 'o') || IsGeometryRecord(span, 'g'))
             {
                 AddObject();
-                currentMeshName = span[2..].Trim().ToString();
+                // Unlike numeric records, object/group names retain their literal text, including '#'.
+                var record = ReadContinuedRecord(reader, line, stripComments: false).AsSpan().TrimStart();
+                currentMeshName = record[1..].Trim().ToString();
             }
         }
 
@@ -324,9 +326,9 @@ public static class ObjSceneReader
         span.Length >= 2 && span[0] == keyword &&
         (span[1] is ' ' or '\t' || (span[1] == '\\' && WithoutComment(span).TrimEnd().Length == 2));
 
-    private static string ReadContinuedRecord(StreamReader reader, string line, bool ignoreUnfinished = false)
+    private static string ReadContinuedRecord(StreamReader reader, string line, bool ignoreUnfinished = false, bool stripComments = true)
     {
-        var content = WithoutComment(line.AsSpan());
+        var content = stripComments ? WithoutComment(line.AsSpan()) : line.AsSpan();
         var part = content.TrimEnd();
         if (!part.EndsWith("\\")) return content.Length == line.Length ? line : content.ToString();
 
@@ -340,7 +342,7 @@ public static class ObjSceneReader
                 if (ignoreUnfinished) return string.Empty;
                 throw new InvalidDataException("An OBJ geometry record ends with an unfinished continuation.");
             }
-            part = WithoutComment(next.AsSpan()).TrimEnd();
+            part = (stripComments ? WithoutComment(next.AsSpan()) : next.AsSpan()).TrimEnd();
         }
         while (part.EndsWith("\\"));
 
