@@ -639,8 +639,14 @@ public static class GlbSceneReader
 
             var uvs = source.Channel == 0 ? primaryUvs :
                 ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, positionCount);
-            if (uvs is not null && source.Transform is { } bake) uvs = bake.Bake(uvs);
             if (uvs is null) return KeepUntextured();
+            if (source.Transform is { } bake && !bake.TryBakeInPlace(uvs))
+            {
+                // The failed bake may have changed a prefix of the selected accessor.
+                // Re-read primary coordinates only when this failed array was the fallback.
+                if (source.Channel == 0) primaryUvs = ReadPrimary();
+                return KeepUntextured();
+            }
 
             if (addedTextures.Add(sceneTexture))
             {
@@ -765,10 +771,10 @@ public static class GlbSceneReader
 
     private readonly record struct TextureTransform(Vector2d Offset, Vector2d Scale, double Cos, double Sin)
     {
-        public Vector2d[]? Bake(Vector2d[] uvs)
+        public bool TryBakeInPlace(Vector2d[] uvs)
         {
-            var baked = new Vector2d[uvs.Length];
-            for (int i = 0; i < baked.Length; i++)
+            // The accessor returned an owned array for this primitive.
+            for (int i = 0; i < uvs.Length; i++)
             {
                 double u = uvs[i].X * Scale.X;
                 double v = uvs[i].Y * Scale.Y;
@@ -776,10 +782,10 @@ public static class GlbSceneReader
                 // The opposite signs in the README's GLSL example are tracked in glTF #1563.
                 double x = Offset.X + (Cos * u + Sin * v);
                 double y = Offset.Y + (-Sin * u + Cos * v);
-                if (!double.IsFinite(x) || !double.IsFinite(y)) return null;
-                baked[i] = new Vector2d(x, y);
+                if (!double.IsFinite(x) || !double.IsFinite(y)) return false;
+                uvs[i] = new Vector2d(x, y);
             }
-            return baked;
+            return true;
         }
     }
 
