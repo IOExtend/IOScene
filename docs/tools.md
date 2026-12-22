@@ -45,7 +45,8 @@ before converting the UV origin. IOScene retains just one set per primitive: the
 texture, or `TEXCOORD_0` when no supported base-color texture is bound.
 External and data URIs, other maps and clamp/mirror wrapping are not imported.
 It flattens the node placements into one model and imports all seven core primitive modes: points, lines,
-line loops and strips, triangles, triangle strips and fans. Loops, strips and fans are expanded into explicit
+line loops and strips, triangles, triangle strips and fans. Non-indexed points, separate lines and triangles remain
+non-indexed. Loops, strips and fans are expanded into explicit
 line pairs or consistently wound triangles without changing the vertex attributes. Files declaring
 required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line, point, object and group records may use OBJ line continuations.
