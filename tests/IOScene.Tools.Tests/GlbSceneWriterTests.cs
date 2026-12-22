@@ -146,6 +146,48 @@ public class GlbSceneWriterTests
         Assert.Equal(topology, Assert.Single(GlbSceneReader.Load(stream).Geometries).Topology);
     }
 
+    [Theory]
+    [InlineData(2, 3, 5123)]
+    [InlineData(65534, 65535, 5123)]
+    [InlineData(65535, 65536, 5125)]
+    [InlineData(65536, 65537, 5125)]
+    [InlineData(65534, 65537, 5123)]
+    public void Write_UsesNarrowIndicesWithoutPrimitiveRestartAndAlignsFollowingAttributes(int last, int vertexCount, int component)
+    {
+        var scene = new SceneDocument();
+        var vertices = Enumerable.Range(0, vertexCount).Select(i => new Vector3d(i, i == last ? 1 : 0, 0)).ToArray();
+        int[] indices = [last, 0, 1];
+        scene.AddMesh("Indexed panel", vertices, indices);
+        scene.Geometries[0].UVs = vertices.Select(v => new Vector2d(v.Y, 0.5)).ToArray();
+        scene.AddMesh("Following panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 2, 1]);
+
+        byte[] bytes = Export(scene);
+        using var json = ReadJson(bytes, out int binStart);
+        var root = json.RootElement;
+        var primitive = root.GetProperty("meshes")[0].GetProperty("primitives")[0];
+        var accessor = root.GetProperty("accessors")[primitive.GetProperty("indices").GetInt32()];
+        Assert.Equal(component, accessor.GetProperty("componentType").GetInt32());
+        var view = root.GetProperty("bufferViews")[accessor.GetProperty("bufferView").GetInt32()];
+        int size = component == 5123 ? 2 : 4;
+        int offset = binStart + view.GetProperty("byteOffset").GetInt32();
+        Assert.Equal(indices.Length * size, view.GetProperty("byteLength").GetInt32());
+        for (int i = 0; i < indices.Length; i++)
+            Assert.Equal(indices[i], size == 2
+                ? BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset + i * size))
+                : (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(offset + i * size)));
+        Assert.All(root.GetProperty("bufferViews").EnumerateArray(),
+            item => Assert.Equal(0, item.GetProperty("byteOffset").GetInt32() % 4));
+        Assert.Equal(0, (bytes.Length - binStart) % 4);
+
+        using var stream = new MemoryStream(bytes);
+        var result = GlbSceneReader.Load(stream);
+        Assert.Equal(indices, result.Geometries[0].Indices);
+        Assert.Equal(vertices, result.Geometries[0].Vertices);
+        Assert.Equal(scene.Geometries[0].UVs, result.Geometries[0].UVs);
+        Assert.Equal(scene.Geometries[1].Vertices, result.Geometries[1].Vertices);
+        Assert.Equal(scene.Geometries[1].Indices, result.Geometries[1].Indices);
+    }
+
     [Fact]
     public void Load_RoundTripsWorldPositionsAndDetectsATruncatedContainer()
     {
