@@ -6,6 +6,36 @@ namespace IOScene.Tools.Tests;
 public class ObjSceneReaderTests
 {
     [Fact]
+    public void Load_ContinuedObjectAndGroupNamesKeepTheirGeometry()
+    {
+        const string obj = """
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            v 10 0 0
+            v 11 0 0
+            v 10 1 0
+            o First \
+            Panel
+            f 1 2 3
+            g Second \
+            Group
+            f 4 5 6
+            o A # literal name
+            l 1 2
+            """;
+
+        var scene = ObjSceneReader.Load(new MemoryStream(Encoding.UTF8.GetBytes(obj)));
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["First  Panel", "Second  Group", "A # literal name"], scene.Elements.Select(element => element.Name));
+        Assert.Equal([SceneTopology.Triangles, SceneTopology.Triangles, SceneTopology.Lines], scene.Geometries.Select(g => g.Topology));
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], scene.Geometries[0].Vertices);
+        Assert.Equal([new Vector3d(10, 0, 0), new Vector3d(11, 0, 0), new Vector3d(10, 1, 0)], scene.Geometries[1].Vertices);
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX], scene.Geometries[2].Vertices);
+    }
+
+    [Fact]
     public void Load_ResolvesRelativeIndicesAndCompactsEachObjectsVertices()
     {
         const string obj = """
