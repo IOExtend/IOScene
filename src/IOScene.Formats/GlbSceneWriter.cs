@@ -201,8 +201,21 @@ public static class GlbSceneWriter
             if (geometry.Indices.Count != 0)
             {
                 start = binary.BaseStream.Position;
-                foreach (var index in geometry.Indices) binary.Write((uint)index);
-                indices = Accessor(start, geometry.Indices.Count, "SCALAR", 5125, 34963);
+                // glTF reserves the maximum component value for primitive restart. Use ushort only
+                // when every referenced vertex index fits below that value.
+                bool narrow = geometry.Vertices.Count <= ushort.MaxValue ||
+                    geometry.Indices.All(index => index < ushort.MaxValue);
+                if (narrow)
+                {
+                    foreach (var index in geometry.Indices) binary.Write((ushort)index);
+                }
+                else
+                {
+                    foreach (var index in geometry.Indices) binary.Write((uint)index);
+                }
+                indices = Accessor(start, geometry.Indices.Count, "SCALAR", narrow ? 5123 : 5125, 34963);
+                // Exclude padding from the index view and align the next buffer view and BIN chunk.
+                while (binary.BaseStream.Position % 4 != 0) binary.Write((byte)0);
             }
             return new(position, normal, indices);
         }
