@@ -6,6 +6,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+- Register the existing `archicad:`, `tekla:` and `trimbim:` property key formats and document the source format IDs emitted by the adapters, including linked models. No emitted keys or scene data change.
+
 ## [0.1.2] - 2026-11-19
 
 ### Added
