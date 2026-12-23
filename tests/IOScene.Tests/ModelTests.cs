@@ -112,6 +112,29 @@ public class ModelTests
         Assert.Equal(new Vector3d(3, 4, 5), Transform3d.Identity.Apply(new(3, 4, 5)));
     }
 
+    [Theory]
+    [InlineData(0.001)]
+    [InlineData(0.000001)]
+    public void Transform_composition_keeps_scaled_axes_independent_of_georeferenced_translation(double scale)
+    {
+        var local = new Transform3d(new(scale, 0, 0), new(0, -2 * scale, 0),
+            new(0, 0, 3 * scale), new(7, 8, 9));
+        var parent = new Transform3d(Vector3d.UnitY, -Vector3d.UnitX, Vector3d.UnitZ,
+            new(6_400_000, -4_000_000, 1_500_000));
+
+        var composed = local.Then(parent);
+        Assert.Equal(new Vector3d(0, scale, 0), composed.XAxis);
+        Assert.Equal(new Vector3d(2 * scale, 0, 0), composed.YAxis);
+        Assert.Equal(new Vector3d(0, 0, 3 * scale), composed.ZAxis);
+        Assert.Equal(new Vector3d(6_399_992, -3_999_993, 1_500_009), composed.Translation);
+
+        var vertex = new Vector3d(10_000_000, 3_000_000, -2_000_000);
+        Assert.InRange((composed.Apply(vertex) - parent.Apply(local.Apply(vertex))).Length, 0, 1e-8);
+        Assert.Equal(local.Then(parent with { Translation = Vector3d.Zero }).XAxis, composed.XAxis);
+        Assert.Equal(local.Then(parent with { Translation = Vector3d.Zero }).YAxis, composed.YAxis);
+        Assert.Equal(local.Then(parent with { Translation = Vector3d.Zero }).ZAxis, composed.ZAxis);
+    }
+
     [Fact]
     public void Bounding_box_grows_from_empty()
     {
