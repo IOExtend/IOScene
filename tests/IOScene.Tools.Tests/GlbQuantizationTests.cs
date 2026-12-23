@@ -40,10 +40,12 @@ public class GlbQuantizationTests
         Assert.Equal(scene.ComputeBounds(), roundTrip.ComputeBounds());
     }
 
-    [Fact]
-    public void Load_BakesSelectedQuantizedUvsBeforeFlippingTheOrigin()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_BakesSelectedQuantizedUvsBeforeFlippingTheOrigin(bool requiredTransform)
     {
-        using var input = MakeGlb(5122, false, 120, textured: true);
+        using var input = MakeGlb(5122, false, 120, textured: true, requiredTransform: requiredTransform);
         var scene = GlbSceneReader.Load(input);
         Assert.Empty(scene.Validate());
         var texture = Assert.Single(scene.Textures);
@@ -61,7 +63,7 @@ public class GlbQuantizationTests
         Assert.Equal([new Vector3d(-1, 0, 0), new(1, 0, 0), new(0, 1, 0)], Assert.Single(scene.Geometries).Vertices);
     }
 
-    private static MemoryStream MakeGlb(int component, bool normalized, int maximum, bool textured = false, bool sparse = false)
+    private static MemoryStream MakeGlb(int component, bool normalized, int maximum, bool textured = false, bool sparse = false, bool requiredTransform = false)
     {
         bool signed = component is 5120 or 5122;
         int left = signed ? (normalized ? -maximum - 1 : -maximum) : 0;
@@ -89,6 +91,7 @@ public class GlbQuantizationTests
         if (textured)
         {
             header["extensionsUsed"]!.AsArray().Add("KHR_texture_transform");
+            if (requiredTransform) header["extensionsRequired"]!.AsArray().Add("KHR_texture_transform");
             header["bufferViews"]!.AsArray().Add(new JsonObject { ["buffer"] = 0, ["byteOffset"] = length, ["byteLength"] = png.Length });
             header["images"] = JsonNode.Parse("""[{"bufferView":1,"mimeType":"image/png"}]""");
             header["textures"] = JsonNode.Parse("""[{"source":0}]""");

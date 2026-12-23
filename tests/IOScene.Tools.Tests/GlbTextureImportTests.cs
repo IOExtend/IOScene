@@ -295,14 +295,17 @@ public class GlbTextureImportTests
         Assert.All(scene.Materials, m => Assert.Equal(texture.Id, m.TextureId));
     }
 
-    [Fact]
-    public void Load_BakesBaseColorTextureTransformExactlyOncePerSharedGeometry()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Load_BakesBaseColorTextureTransformExactlyOncePerSharedGeometry(bool required)
     {
         const string extension = "KHR_texture_transform";
         byte[] png = Convert.FromBase64String(Png);
         using var input = RewriteGlb(CreateSource("image/png", png), root =>
         {
             root["extensionsUsed"] = new JsonArray(extension);
+            if (required) root["extensionsRequired"] = new JsonArray(extension);
             var info = root["materials"]![0]!["pbrMetallicRoughness"]!["baseColorTexture"]!;
             info["extensions"] = new JsonObject
             {
@@ -383,9 +386,10 @@ public class GlbTextureImportTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Load_UsesBaseColorCoordinateSetAndBakesOptionalTransform(bool transform)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Load_UsesBaseColorCoordinateSetAndBakesTransform(bool transform, bool required)
     {
         using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
         {
@@ -394,6 +398,7 @@ public class GlbTextureImportTests
             if (transform)
             {
                 root["extensionsUsed"] = new JsonArray("KHR_texture_transform");
+                if (required) root["extensionsRequired"] = new JsonArray("KHR_texture_transform");
                 info["extensions"] = new JsonObject
                 {
                     ["KHR_texture_transform"] = new JsonObject { ["texCoord"] = 1, ["offset"] = new JsonArray(1, 0) },

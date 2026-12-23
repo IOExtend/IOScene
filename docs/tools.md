@@ -40,7 +40,7 @@ A primitive with no material reference shares a scene material with the glTF def
 For opaque materials, the reader makes the tint and PNG pixels fully opaque. Materials using blending keep the
 original PNG bytes. If an opaque PNG cannot be processed, including images whose alpha processing would exceed
 256 MiB of pixel data, the material retains its colour without the texture. Alpha-cutoff masks are not preserved.
-Optional `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into the selected UV set
+Optional or required `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into the selected UV set
 before converting the UV origin. IOScene retains just one set per primitive: the set used by the base-color
 texture, or `TEXCOORD_0` when no supported base-color texture is bound.
 External and data URIs, other maps and clamp/mirror wrapping are not imported.
