@@ -28,7 +28,7 @@ the roughness and metallic factors, clamped to 0 to 1. For a declared glTF mater
 to 1, even when the entire metallic-roughness block is absent.
 It also imports the `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 sparse replacements over a dense base or implicit zeros. It converts the vertical origin to IOScene's bottom origin.
-Float32 positions and normals also support sparse replacements over a dense base or implicit zeros. An implicit
+Positions and normals also support sparse replacements over a dense base or implicit zeros. An implicit
 position or normal accessor can expand to at most 256 MiB of scene vectors. Unsigned primitive indices likewise
 support sparse replacements over dense data or implicit zeros. For indices with an implicit base, the decoded list
 and the explicit indices generated for loops, strips or fans share a 256 MiB limit. A JSON-only GLB
@@ -48,7 +48,10 @@ It flattens the node placements into one model and imports all seven core primit
 line loops and strips, triangles, triangle strips and fans. Non-indexed points, separate lines and triangles remain
 non-indexed. Loops, strips and fans are expanded into explicit
 line pairs or consistently wound triangles without changing the vertex attributes. Files declaring
-required glTF extensions are rejected. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
+the required `KHR_mesh_quantization` extension can use signed or unsigned 8- and 16-bit positions and UVs,
+normalized or raw, and signed normalized normals. Decoded values retain the existing node placements and supported
+base-colour texture transforms. Other required extensions are still rejected; skinning and morph deformation are not
+part of this static preview reader. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. Vertex, normal, texture-coordinate, face, line, point, object and group records may use OBJ line continuations.
 Concave faces with a simple planar boundary and up to 256 vertices are triangulated without filling their
 indentations. Convex faces, larger faces and faces the importer cannot subdivide retain fan triangulation.
