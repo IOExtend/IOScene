@@ -9,6 +9,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Changed
 - Register the existing `archicad:`, `tekla:` and `trimbim:` property key formats and document the source format IDs emitted by the adapters, including linked models. No emitted keys or scene data change.
 
+### Fixed
+- Compose affine transforms without rounding the linear axes through the parent translation, preserving small scales in georeferenced models.
+
 ## [0.1.2] - 2026-11-19
 
 ### Added
