@@ -94,16 +94,31 @@ public static class SceneDiff
             var j = right.Current;
             var one = first.Geometries[i.GeometryId];
             var two = second.Geometries[j.GeometryId];
-            if (one.Topology != two.Topology || !SameIndices(one, two)) return false;
             var leftTransform = i.Transform ?? Transform3d.Identity;
             var rightTransform = j.Transform ?? Transform3d.Identity;
+            if (one.Topology != two.Topology || !SameIndices(one, two, leftTransform, rightTransform)) return false;
             if (!one.Vertices.Select(leftTransform.Apply).SequenceEqual(two.Vertices.Select(rightTransform.Apply))) return false;
         }
         return !right.MoveNext();
     }
 
-    private static bool SameIndices(SceneGeometry a, SceneGeometry b)
+    private static bool SameIndices(SceneGeometry a, SceneGeometry b, Transform3d left, Transform3d right)
     {
+        // The contract reverses triangle winding under a mirror. If just one placement is
+        // mirrored, compare the original order on one side with the reversed order on the other.
+        if (a.Topology == SceneTopology.Triangles && IsMirrored(left) != IsMirrored(right))
+        {
+            int count = a.Indices.Count != 0 ? a.Indices.Count : a.Vertices.Count;
+            if (count != (b.Indices.Count != 0 ? b.Indices.Count : b.Vertices.Count)) return false;
+            for (int i = 0; i < count; i += 3)
+            {
+                if (Index(a, i) != Index(b, i) ||
+                    Index(a, i + 1) != Index(b, i + 2) ||
+                    Index(a, i + 2) != Index(b, i + 1)) return false;
+            }
+            return true;
+        }
+
         if (a.Indices.Count != 0 && b.Indices.Count != 0)
             return a.Indices.SequenceEqual(b.Indices);
         if (a.Indices.Count == 0 && b.Indices.Count == 0)
@@ -116,6 +131,25 @@ public static class SceneDiff
         for (int i = 0; i < explicitIndices.Count; i++)
             if (explicitIndices[i] != i) return false;
         return true;
+    }
+
+    private static int Index(SceneGeometry geometry, int offset) =>
+        geometry.Indices.Count == 0 ? offset : geometry.Indices[offset];
+
+    private static bool IsMirrored(Transform3d transform)
+    {
+        // Positive rescaling of each column preserves determinant sign without overflowing
+        // or underflowing the products for otherwise usable non-uniform placements.
+        var x = ScaleAxis(transform.XAxis);
+        var y = ScaleAxis(transform.YAxis);
+        var z = ScaleAxis(transform.ZAxis);
+        return Vector3d.Dot(Vector3d.Cross(x, y), z) < 0;
+
+        static Vector3d ScaleAxis(Vector3d axis)
+        {
+            double scale = Math.Max(Math.Abs(axis.X), Math.Max(Math.Abs(axis.Y), Math.Abs(axis.Z)));
+            return scale > 0 ? axis / scale : axis;
+        }
     }
 
     private sealed class SceneIndex
