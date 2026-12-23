@@ -4,6 +4,7 @@
 ### Added
 
 - GLB import decodes static mesh positions, normals and UVs using `KHR_mesh_quantization`.
+- GLB import accepts required `KHR_texture_transform` for the existing base-colour texture preview, including quantized UVs.
 
 ### Changed
 
