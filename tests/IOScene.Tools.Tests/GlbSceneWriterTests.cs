@@ -173,7 +173,12 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
-    [InlineData(2, 3, 5123)]
+    [InlineData(2, 3, 5121)]
+    [InlineData(254, 255, 5121)]
+    [InlineData(254, 256, 5121)]
+    [InlineData(255, 256, 5123)]
+    [InlineData(256, 257, 5123)]
+    [InlineData(254, 65537, 5121)]
     [InlineData(65534, 65535, 5123)]
     [InlineData(65535, 65536, 5125)]
     [InlineData(65536, 65537, 5125)]
@@ -194,13 +199,16 @@ public class GlbSceneWriterTests
         var accessor = root.GetProperty("accessors")[primitive.GetProperty("indices").GetInt32()];
         Assert.Equal(component, accessor.GetProperty("componentType").GetInt32());
         var view = root.GetProperty("bufferViews")[accessor.GetProperty("bufferView").GetInt32()];
-        int size = component == 5123 ? 2 : 4;
+        int size = component == 5121 ? 1 : component == 5123 ? 2 : 4;
         int offset = binStart + view.GetProperty("byteOffset").GetInt32();
         Assert.Equal(indices.Length * size, view.GetProperty("byteLength").GetInt32());
         for (int i = 0; i < indices.Length; i++)
-            Assert.Equal(indices[i], size == 2
-                ? BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset + i * size))
-                : (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(offset + i * size)));
+            Assert.Equal(indices[i], size switch
+            {
+                1 => bytes[offset + i],
+                2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(offset + i * size)),
+                _ => (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(offset + i * size)),
+            });
         Assert.All(root.GetProperty("bufferViews").EnumerateArray(),
             item => Assert.Equal(0, item.GetProperty("byteOffset").GetInt32() % 4));
         Assert.Equal(0, (bytes.Length - binStart) % 4);
