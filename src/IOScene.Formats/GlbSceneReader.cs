@@ -103,7 +103,9 @@ public static class GlbSceneReader
             foreach (var extension in requiredExtensions.EnumerateArray())
             {
                 if (extension.GetString() == "KHR_mesh_quantization") quantized = true;
-                else throw new NotSupportedException($"Required glTF extension is unsupported: {extension.GetString()}.");
+                // The base-colour preview already bakes texture transforms whether or not they are required.
+                else if (extension.GetString() != "KHR_texture_transform")
+                    throw new NotSupportedException($"Required glTF extension is unsupported: {extension.GetString()}.");
             }
         }
 
