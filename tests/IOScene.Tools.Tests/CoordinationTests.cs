@@ -85,6 +85,57 @@ public class CoordinationTests
         Assert.True(Assert.Single(SceneDiff.Compare(after, before).Changes).GeometryChanged);
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, -500)]
+    [InlineData(true, 500)]
+    public void Diff_UsesPlacedTriangleWindingForMirroredGeometry(bool indexed, int scalePower)
+    {
+        Vector3d[] vertices = [Vector3d.Zero, new(2, 0, 0), Vector3d.UnitY,
+            Vector3d.UnitZ, new(2, 0, 1), new(0, 1, 1)];
+        var before = new SceneDocument();
+        before.AddMesh("Part", vertices, indexed ? [0, 1, 2, 3, 4, 5] : []).SourceId = "part";
+        var after = new SceneDocument();
+        double scale = Math.ScaleB(1, scalePower);
+        after.AddMesh("Part", vertices.Select(v => new Vector3d(-v.X, v.Y, v.Z) / scale).ToArray(),
+            indexed ? [0, 1, 2, 3, 4, 5] : []).SourceId = "part";
+        after.Instances[0].Transform = new(-Vector3d.UnitX * scale, Vector3d.UnitY * scale, Vector3d.UnitZ * scale, Vector3d.Zero);
+
+        Assert.NotEqual(Obj(before), Obj(after));
+        Assert.True(Assert.Single(SceneDiff.Compare(before, after).Changes).GeometryChanged);
+        Assert.True(Assert.Single(SceneDiff.Compare(after, before).Changes).GeometryChanged);
+
+        // Reversing each authored triangle under the mirror preserves the placed front.
+        after.Geometries[0].Indices = [0, 2, 1, 3, 5, 4];
+        Assert.Equal(Obj(before), Obj(after));
+        Assert.Empty(SceneDiff.Compare(before, after).Changes);
+        Assert.Empty(SceneDiff.Compare(after, before).Changes);
+
+        static string Obj(SceneDocument scene)
+        {
+            using var writer = new StringWriter();
+            ObjSceneWriter.Write(scene, writer);
+            return writer.ToString();
+        }
+    }
+
+    [Theory]
+    [InlineData(SceneTopology.Lines)]
+    [InlineData(SceneTopology.Points)]
+    public void Diff_MirrorDoesNotReverseNonTriangleIndices(SceneTopology topology)
+    {
+        var before = new SceneDocument();
+        before.AddMesh("Part", [Vector3d.Zero, Vector3d.UnitX], []).SourceId = "part";
+        before.Geometries[0].Topology = topology;
+        var after = new SceneDocument();
+        after.AddMesh("Part", [Vector3d.Zero, -Vector3d.UnitX], [0, 1]).SourceId = "part";
+        after.Geometries[0].Topology = topology;
+        after.Instances[0].Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, Vector3d.Zero);
+        Assert.Empty(SceneDiff.Compare(before, after).Changes);
+        Assert.Empty(SceneDiff.Compare(after, before).Changes);
+    }
+
     [Fact]
     public void Diff_RejectsDuplicatePersistentIdentity()
     {

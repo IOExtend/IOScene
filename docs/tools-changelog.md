@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- Revision comparison uses placed triangle winding for mirrored instances, not just their stored indices.
 - Preserve complete OBJ object and group names across line continuations.
 - Avoid false geometry changes in revision comparisons when one scene uses implicit indices and the other
   uses the same explicit sequential indices.
