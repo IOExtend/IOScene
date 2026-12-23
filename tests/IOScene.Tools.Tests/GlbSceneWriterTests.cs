@@ -243,7 +243,7 @@ public class GlbSceneWriterTests
     public void Load_RejectsAnUnsupportedRequiredExtension()
     {
         const string json = """
-            {"asset":{"version":"2.0"},"extensionsUsed":["KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"]}
+            {"asset":{"version":"2.0"},"extensionsUsed":["KHR_draco_mesh_compression"],"extensionsRequired":["KHR_draco_mesh_compression"]}
             """;
         byte[] manifest = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) / 4 * 4));
         using var stream = new MemoryStream();
@@ -259,7 +259,7 @@ public class GlbSceneWriterTests
 
         stream.Position = 0;
         var error = Assert.Throws<NotSupportedException>(() => GlbSceneReader.Load(stream));
-        Assert.Contains("KHR_mesh_quantization", error.Message);
+        Assert.Contains("KHR_draco_mesh_compression", error.Message);
     }
 
     [Fact]
