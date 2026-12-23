@@ -157,10 +157,15 @@ public readonly record struct Transform3d(Vector3d XAxis, Vector3d YAxis, Vector
     /// <summary>Composes two transforms: this one is applied first, then <paramref name="next"/>.</summary>
     /// <param name="next">Transform applied after this one.</param>
     public Transform3d Then(Transform3d next) => new(
-        next.Apply(XAxis) - next.Translation,
-        next.Apply(YAxis) - next.Translation,
-        next.Apply(ZAxis) - next.Translation,
+        next.ApplyDirection(XAxis),
+        next.ApplyDirection(YAxis),
+        next.ApplyDirection(ZAxis),
         next.Apply(Translation));
+
+    // Directions are unaffected by translation. Adding and subtracting it
+    // loses precision when composing scaled axes near a large model offset.
+    private Vector3d ApplyDirection(Vector3d direction) =>
+        XAxis * direction.X + YAxis * direction.Y + ZAxis * direction.Z;
 }
 
 /// <summary>
