@@ -97,10 +97,14 @@ public static class GlbSceneReader
 
         using var jsonDoc = JsonDocument.Parse(jsonBytes);
         var root = jsonDoc.RootElement;
-        if (root.TryGetProperty("extensionsRequired", out var requiredExtensions) &&
-            requiredExtensions.GetArrayLength() > 0)
+        bool quantized = false;
+        if (root.TryGetProperty("extensionsRequired", out var requiredExtensions))
         {
-            throw new NotSupportedException($"Required glTF extension is unsupported: {requiredExtensions[0].GetString()}.");
+            foreach (var extension in requiredExtensions.EnumerateArray())
+            {
+                if (extension.GetString() == "KHR_mesh_quantization") quantized = true;
+                else throw new NotSupportedException($"Required glTF extension is unsupported: {extension.GetString()}.");
+            }
         }
 
         // Parse accessors & bufferViews
@@ -158,7 +162,7 @@ public static class GlbSceneReader
         // Parse meshes lazily: one geometry per (mesh, primitive), one instance per primitive of a node occurrence.
         var meshElements = root.TryGetProperty("meshes", out var meshesEl) ? meshesEl.EnumerateArray().ToArray() : [];
         // Binds each geometry's base-color image as soon as the geometry exists, so no per-geometry state outlives it.
-        var textureBinder = BaseColorTextureBinder.Create(doc, root, materialElements, accessors, bufferViews, binBuffer);
+        var textureBinder = BaseColorTextureBinder.Create(doc, root, materialElements, accessors, bufferViews, binBuffer, quantized);
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
         int? defaultMaterialId = null;
@@ -189,7 +193,7 @@ public static class GlbSceneReader
                 bool newGeometry = false;
                 if (!geometryIds.TryGetValue((meshIndex, primIndex), out int? geometryId))
                 {
-                    var positions = ReadVec3Accessor(posAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
+                    var positions = ReadVec3Accessor(posAccIdx.GetInt32(), accessors, bufferViews, binBuffer, quantized, normal: false);
                     if (positions.Count == 0)
                     {
                         geometryId = null;
@@ -210,7 +214,7 @@ public static class GlbSceneReader
                         List<Vector3d>? normals = null;
                         if (attrs.TryGetProperty("NORMAL", out var normAccIdx))
                         {
-                            normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer);
+                            normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer, quantized, normal: true);
                         }
 
                         if (indices is not null && indices.Any(index => (uint)index >= positions.Count))
@@ -265,7 +269,7 @@ public static class GlbSceneReader
                     var geometry = doc.Geometries[geometryId.Value];
                     geometry.UVs = textureBinder is not null && matId is int textureMaterialId
                         ? textureBinder.ReadCoordinates(attrs, geometry.Vertices.Count, geometry.Id, textureMaterialId)
-                        : ReadPrimaryUvs(attrs, accessors, bufferViews, binBuffer, geometry.Vertices.Count);
+                        : ReadPrimaryUvs(attrs, accessors, bufferViews, binBuffer, geometry.Vertices.Count, quantized);
                 }
 
                 if (element is null)
@@ -454,12 +458,17 @@ public static class GlbSceneReader
         return v;
     }
 
-    private static List<Vector3d> ReadVec3Accessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data)
+    private static List<Vector3d> ReadVec3Accessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
+        bool quantized, bool normal)
     {
-        const int elementSize = 12;
         var accessor = GetAccessor(accessors, index, "VEC3");
-        if (ReadGltfInt(accessor.GetProperty("componentType"), "componentType") != 5126)
-            throw new NotSupportedException("GLB positions and normals must be float32.");
+        int component = ReadGltfInt(accessor.GetProperty("componentType"), "componentType");
+        bool normalized = accessor.TryGetProperty("normalized", out var norm) && norm.GetBoolean();
+        bool integer = component is 5120 or 5121 or 5122 or 5123;
+        if (component != 5126 && (!quantized || !integer || (normal && (!normalized || component is 5121 or 5123))))
+            throw new NotSupportedException("GLB position or normal component type is unsupported.");
+        int size = ComponentSize(component);
+        int elementSize = 3 * size;
 
         bool hasSparse = accessor.TryGetProperty("sparse", out var sparse);
         bool hasBase = accessor.TryGetProperty("bufferView", out _);
@@ -482,23 +491,28 @@ public static class GlbSceneReader
                 vertices[vertex] = ReadVec3(data.AsSpan(valueOffset, elementSize));
         return vertices;
 
-        static Vector3d ReadVec3(ReadOnlySpan<byte> bytes)
+        Vector3d ReadVec3(ReadOnlySpan<byte> bytes)
         {
-            var point = new Vector3d(BinaryPrimitives.ReadSingleLittleEndian(bytes),
-                BinaryPrimitives.ReadSingleLittleEndian(bytes[4..]), BinaryPrimitives.ReadSingleLittleEndian(bytes[8..]));
+            var point = component == 5126
+                ? new Vector3d(BinaryPrimitives.ReadSingleLittleEndian(bytes),
+                    BinaryPrimitives.ReadSingleLittleEndian(bytes[4..]), BinaryPrimitives.ReadSingleLittleEndian(bytes[8..]))
+                : new Vector3d(ReadAttributeComponent(bytes, component, normalized),
+                    ReadAttributeComponent(bytes[size..], component, normalized),
+                    ReadAttributeComponent(bytes[(2 * size)..], component, normalized));
             if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z))
                 throw new InvalidDataException("A GLB vertex component is outside the finite range.");
-            return point;
+            // Integer quantization can perturb the length of the stored normal.
+            return normal && integer ? point.Normalized() : point;
         }
     }
 
     private static Vector2d[]? ReadPrimaryUvs(JsonElement attributes, JsonElement[] accessors, JsonElement[] views,
-        byte[] data, int positionCount) => attributes.TryGetProperty("TEXCOORD_0", out var index)
-            ? ReadUvAccessor(index.GetInt32(), accessors, views, data, positionCount)
+        byte[] data, int positionCount, bool quantized) => attributes.TryGetProperty("TEXCOORD_0", out var index)
+            ? ReadUvAccessor(index.GetInt32(), accessors, views, data, positionCount, quantized)
             : null;
 
     private static Vector2d[]? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
-        int positionCount)
+        int positionCount, bool quantized)
     {
         if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB texture coordinate accessor is missing.");
         var accessor = accessors[index];
@@ -506,14 +520,12 @@ public static class GlbSceneReader
         if (accessor.GetProperty("type").GetString() != "VEC2") return null;
 
         bool normalized = accessor.TryGetProperty("normalized", out var norm) && norm.GetBoolean();
-        int size = ReadGltfInt(accessor.GetProperty("componentType"), "componentType") switch
-        {
-            5126 when !normalized => 4,
-            5121 when normalized => 1,
-            5123 when normalized => 2,
-            _ => 0,
-        };
-        if (size == 0) return null;
+        int component = ReadGltfInt(accessor.GetProperty("componentType"), "componentType");
+        bool supported = (component == 5126 && !normalized) ||
+            (component is 5121 or 5123 && normalized) ||
+            (quantized && component is 5120 or 5121 or 5122 or 5123);
+        if (!supported) return null;
+        int size = ComponentSize(component);
 
         int count = ReadGltfInt(accessor.GetProperty("count"), "count");
         if (count != positionCount)
@@ -523,29 +535,41 @@ public static class GlbSceneReader
         {
             var (offset, _, stride) = GetRange(accessor, views, data.Length, size * 2);
             for (int i = 0; i < count; i++, offset += stride)
-                uvs[i] = ReadUv(data.AsSpan(offset, size * 2), size);
+                uvs[i] = ReadUv(data.AsSpan(offset, size * 2));
         }
 
         if (accessor.TryGetProperty("sparse", out var sparse))
             foreach (var (vertex, valueOffset) in SparseReplacements(sparse, views, data, count, size * 2))
-                uvs[vertex] = ReadUv(data.AsSpan(valueOffset, size * 2), size);
+                uvs[vertex] = ReadUv(data.AsSpan(valueOffset, size * 2));
         return uvs;
 
-        static Vector2d ReadUv(ReadOnlySpan<byte> bytes, int size)
+        Vector2d ReadUv(ReadOnlySpan<byte> bytes)
         {
-            double u = ReadComponent(bytes, size), v = ReadComponent(bytes[size..], size);
+            double u = ReadAttributeComponent(bytes, component, normalized);
+            double v = ReadAttributeComponent(bytes[size..], component, normalized);
             if (!double.IsFinite(u) || !double.IsFinite(v))
                 throw new InvalidDataException("A GLB texture coordinate is outside the finite range.");
             return new Vector2d(u, v);
         }
-
-        static double ReadComponent(ReadOnlySpan<byte> bytes, int size) => size switch
-        {
-            1 => bytes[0] / 255.0,
-            2 => BinaryPrimitives.ReadUInt16LittleEndian(bytes) / 65535.0,
-            _ => BinaryPrimitives.ReadSingleLittleEndian(bytes),
-        };
     }
+
+    private static int ComponentSize(int component) => component switch
+    {
+        5120 or 5121 => 1,
+        5122 or 5123 => 2,
+        5126 => 4,
+        _ => throw new NotSupportedException("GLB vertex component type is unsupported."),
+    };
+
+    private static double ReadAttributeComponent(ReadOnlySpan<byte> bytes, int component, bool normalized) => component switch
+    {
+        5120 => normalized ? Math.Max(unchecked((sbyte)bytes[0]) / 127.0, -1) : unchecked((sbyte)bytes[0]),
+        5121 => normalized ? bytes[0] / 255.0 : bytes[0],
+        5122 => normalized ? Math.Max(BinaryPrimitives.ReadInt16LittleEndian(bytes) / 32767.0, -1) : BinaryPrimitives.ReadInt16LittleEndian(bytes),
+        5123 => normalized ? BinaryPrimitives.ReadUInt16LittleEndian(bytes) / 65535.0 : BinaryPrimitives.ReadUInt16LittleEndian(bytes),
+        5126 => BinaryPrimitives.ReadSingleLittleEndian(bytes),
+        _ => throw new NotSupportedException("GLB vertex component type is unsupported."),
+    };
 
     /// <summary>
     /// Binds a material's embedded base-color image to the geometries that can supply the texture coordinate set
@@ -561,6 +585,7 @@ public static class GlbSceneReader
         private readonly JsonElement[] accessors;
         private readonly JsonElement[] views;
         private readonly byte[] data;
+        private readonly bool quantized;
         private readonly Dictionary<int, SceneTexture?> embeddedImages = new();
         private readonly Dictionary<SceneTexture, SceneTexture?> opaqueImages = new();
         private readonly HashSet<SceneTexture> addedTextures = new();
@@ -569,7 +594,7 @@ public static class GlbSceneReader
         private HashSet<int>? unsampledGeometries;
 
         private BaseColorTextureBinder(SceneDocument doc, JsonElement[] materials, JsonElement[] textures, JsonElement[] images,
-            JsonElement[] samplers, JsonElement[] accessors, JsonElement[] views, byte[] data)
+            JsonElement[] samplers, JsonElement[] accessors, JsonElement[] views, byte[] data, bool quantized)
         {
             this.doc = doc;
             this.materials = materials;
@@ -579,10 +604,11 @@ public static class GlbSceneReader
             this.accessors = accessors;
             this.views = views;
             this.data = data;
+            this.quantized = quantized;
         }
 
         public static BaseColorTextureBinder? Create(SceneDocument doc, JsonElement root,
-            JsonElement[] materials, JsonElement[] accessors, JsonElement[] views, byte[] data)
+            JsonElement[] materials, JsonElement[] accessors, JsonElement[] views, byte[] data, bool quantized)
         {
             if (materials.Length == 0 ||
                 !root.TryGetProperty("textures", out var texturesEl) || texturesEl.ValueKind != JsonValueKind.Array ||
@@ -591,7 +617,7 @@ public static class GlbSceneReader
             var samplers = root.TryGetProperty("samplers", out var samplersEl) && samplersEl.ValueKind == JsonValueKind.Array
                 ? samplersEl.EnumerateArray().ToArray() : [];
             return new BaseColorTextureBinder(doc, materials, texturesEl.EnumerateArray().ToArray(),
-                imagesEl.EnumerateArray().ToArray(), samplers, accessors, views, data);
+                imagesEl.EnumerateArray().ToArray(), samplers, accessors, views, data, quantized);
         }
 
         /// <summary>Reads the texture's selected coordinates or the primary coordinates for untextured geometry.</summary>
@@ -635,7 +661,7 @@ public static class GlbSceneReader
             if (sceneTexture is null) return Fallback();
 
             var uvs = source.Channel == 0 ? primaryUvs :
-                ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, positionCount);
+                ReadUvAccessor(ReadGltfInt(alternateAccessor, "texture coordinate accessor"), accessors, views, data, positionCount, quantized);
             if (uvs is null) return KeepUntextured();
             if (source.Transform is { } bake && !bake.TryBakeInPlace(uvs))
             {
@@ -653,7 +679,7 @@ public static class GlbSceneReader
             doc.Materials[materialId].TextureId = sceneTexture.Id;
             return uvs;
 
-            Vector2d[]? ReadPrimary() => ReadPrimaryUvs(attributes, accessors, views, data, positionCount);
+            Vector2d[]? ReadPrimary() => ReadPrimaryUvs(attributes, accessors, views, data, positionCount, quantized);
 
             Vector2d[]? Fallback() => source.Channel == 0 ? primaryUvs : ReadPrimary();
 

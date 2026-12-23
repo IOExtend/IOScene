@@ -1,6 +1,10 @@
 # IOScene tools changelog
 ## [Unreleased]
 
+### Added
+
+- GLB import decodes static mesh positions, normals and UVs using `KHR_mesh_quantization`.
+
 ### Changed
 
 - GLB output uses 8- or 16-bit indices when all referenced values fit, reducing the index buffer size.
