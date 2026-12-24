@@ -11,7 +11,6 @@ public class GlbMaterialImportTests
     [InlineData(null, 255)]
     [InlineData("OPAQUE", 255)]
     [InlineData("BLEND", 64)]
-    [InlineData("MASK", 64)]
     public void Load_IgnoresBaseColorAlphaOfOpaqueMaterials(string? mode, int expectedAlpha)
     {
         using var input = RewriteGlb(CreateSource(), root =>
@@ -26,6 +25,40 @@ public class GlbMaterialImportTests
 
         Assert.Empty(scene.Validate());
         Assert.Equal(new RgbaColor(255, 0, 0, (byte)expectedAlpha), Assert.Single(scene.Materials).Color);
+    }
+
+    [Theory]
+    [InlineData(0.25, null, 0)]
+    [InlineData(0.4999, null, 0)]
+    [InlineData(0.5, null, 255)]
+    [InlineData(0.75, 0.8, 0)]
+    [InlineData(0.75, 0.75, 255)]
+    [InlineData(null, 1.1, 0)]
+    [InlineData(null, null, 255)]
+    public void Load_BakesUntexturedMaskBeforeAlphaQuantization(double? factor, double? cutoff, int expectedAlpha)
+    {
+        using var input = RewriteGlb(CreateSource(), root =>
+        {
+            var material = root["materials"]![0]!.AsObject();
+            var pbr = material["pbrMetallicRoughness"]!.AsObject();
+            if (factor is double alpha) pbr["baseColorFactor"] = new JsonArray(1, 0, 0, alpha);
+            else pbr.Remove("baseColorFactor");
+            material["alphaMode"] = "MASK";
+            if (cutoff is double threshold) material["alphaCutoff"] = threshold;
+        });
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var expected = new RgbaColor(255, factor is null ? (byte)255 : (byte)0,
+            factor is null ? (byte)255 : (byte)0, (byte)expectedAlpha);
+        Assert.Equal(expected, Assert.Single(scene.Materials).Color);
+        Assert.Single(scene.Instances);
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        output.Position = 0;
+        Assert.Equal(expected, Assert.Single(GlbSceneReader.Load(output).Materials).Color);
+        Assert.Equal(expectedAlpha == 0 ? "BLEND" : null, ReadMaterial(output.ToArray())["alphaMode"]?.GetValue<string>());
     }
 
     [Fact]
