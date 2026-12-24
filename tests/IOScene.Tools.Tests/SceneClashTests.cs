@@ -160,6 +160,58 @@ public class SceneClashTests
         Assert.Empty(SceneClash.FindDuplicates(scene, [original.Id], selection, 0.124).Clashes);
     }
 
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(false, -500)]
+    [InlineData(true, 500)]
+    public void Duplicates_CompareEffectiveWindingUnderMirrors(bool indexed, int scalePower)
+    {
+        var scene = new SceneDocument();
+        Vector3d[] vertices = [Vector3d.Zero, new(2, 0, 0), Vector3d.UnitY,
+            Vector3d.UnitZ, new(2, 0, 1), new(0, 1, 1)];
+        var original = scene.AddMesh("Original", vertices, indexed ? [0, 1, 2, 3, 4, 5] : []);
+        double scale = Math.ScaleB(1, scalePower);
+        var mirrored = scene.AddMesh("Mirrored", vertices.Select(v => new Vector3d(-v.X, v.Y, v.Z) / scale).ToArray(),
+            indexed ? [0, 1, 2, 3, 4, 5] : []);
+        scene.Instances[1].Transform = new(-Vector3d.UnitX * scale, Vector3d.UnitY * scale, Vector3d.UnitZ * scale, Vector3d.Zero);
+
+        Assert.Empty(SceneClash.FindDuplicates(scene, [original.Id], [mirrored.Id]).Clashes);
+        Assert.Empty(SceneClash.FindDuplicates(scene, [mirrored.Id], [original.Id]).Clashes);
+        scene.Geometries[1].Indices = [0, 2, 1, 3, 5, 4];
+        Assert.Single(SceneClash.FindDuplicates(scene, [original.Id], [mirrored.Id]).Clashes);
+        Assert.Single(SceneClash.FindDuplicates(scene, [mirrored.Id], [original.Id]).Clashes);
+    }
+
+    [Fact]
+    public void Duplicates_SharedGeometryCanHaveDifferentEffectiveWinding()
+    {
+        var scene = new SceneDocument();
+        var first = scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitY, Vector3d.UnitZ], [0, 1, 2]);
+        var second = scene.AddMesh("Mirrored panel", [Vector3d.Zero, Vector3d.UnitY, Vector3d.UnitZ], [0, 1, 2]);
+        scene.Instances[1].GeometryId = scene.Instances[0].GeometryId;
+        scene.Instances[1].Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, Vector3d.Zero);
+        Assert.Empty(SceneClash.FindDuplicates(scene, [first.Id], [second.Id]).Clashes);
+        scene.Instances[0].Transform = scene.Instances[1].Transform;
+        Assert.Single(SceneClash.FindDuplicates(scene, [first.Id], [second.Id]).Clashes);
+    }
+
+    [Theory]
+    [InlineData(SceneTopology.Lines)]
+    [InlineData(SceneTopology.Points)]
+    public void Duplicates_MirrorDoesNotReverseNonTriangleIndices(SceneTopology topology)
+    {
+        var scene = new SceneDocument();
+        var first = scene.AddMesh("Original", [Vector3d.Zero, Vector3d.UnitX], []);
+        var second = scene.AddMesh("Mirrored", [Vector3d.Zero, -Vector3d.UnitX], [0, 1]);
+        scene.Geometries[0].Topology = topology;
+        scene.Geometries[1].Topology = topology;
+        scene.Instances[1].Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, Vector3d.Zero);
+        Assert.Single(SceneClash.FindDuplicates(scene, [first.Id], [second.Id]).Clashes);
+        scene.Geometries[1].Indices = [1, 0];
+        Assert.Empty(SceneClash.FindDuplicates(scene, [first.Id], [second.Id]).Clashes);
+    }
+
     [Fact]
     public void Containment_IsDirectionalAndAcceptsMirroredClosedGeometry()
     {

@@ -14,6 +14,7 @@
 ### Fixed
 
 - Revision comparison uses placed triangle winding for mirrored instances, not just their stored indices.
+- Compare effective triangle winding in duplicate geometry queries so mirrored placements match their baked equivalents, not reversed fronts.
 - Preserve complete OBJ object and group names across line continuations.
 - Avoid false geometry changes in revision comparisons when one scene uses implicit indices and the other
   uses the same explicit sequential indices.
