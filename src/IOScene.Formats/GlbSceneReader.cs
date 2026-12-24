@@ -142,19 +142,33 @@ public static class GlbSceneReader
                     Metalness = 1,
                 };
 
+                double alphaFactor = 1;
+                bool hasBaseColorTexture = false;
                 if (matEl.TryGetProperty("pbrMetallicRoughness", out var pbr))
                 {
+                    hasBaseColorTexture = pbr.TryGetProperty("baseColorTexture", out _);
                     if (pbr.TryGetProperty("baseColorFactor", out var bcf) && bcf.GetArrayLength() >= 4)
                     {
                         // glTF's factor is linear; a scene colour has sRGB channels and a straight linear alpha.
                         // An OPAQUE material (the default mode) ignores the alpha of its factor and texture.
                         var arr = bcf.EnumerateArray().ToArray();
-                        byte alpha = IsOpaque(matEl) ? byte.MaxValue : Byte(arr[3].GetDouble());
+                        alphaFactor = arr[3].GetDouble();
+                        byte alpha = IsOpaque(matEl) ? byte.MaxValue : Byte(alphaFactor);
                         mat.Color = new RgbaColor(Srgb(arr[0].GetDouble()), Srgb(arr[1].GetDouble()), Srgb(arr[2].GetDouble()), alpha);
                     }
 
                     if (UnitFactor(pbr, "roughnessFactor") is double roughness) mat.Roughness = roughness;
                     if (UnitFactor(pbr, "metallicFactor") is double metalness) mat.Metalness = metalness;
+                }
+                // A constant untextured mask can be represented exactly by one opacity.
+                // Keep the existing blend approximation for textured materials.
+                if (!hasBaseColorTexture && matEl.TryGetProperty("alphaMode", out var alphaMode) &&
+                    alphaMode.ValueKind == JsonValueKind.String && alphaMode.ValueEquals("MASK"))
+                {
+                    double cutoff = matEl.TryGetProperty("alphaCutoff", out var token) &&
+                        token.ValueKind == JsonValueKind.Number && token.TryGetDouble(out double value) && double.IsFinite(value)
+                        ? value : 0.5;
+                    mat.Color = mat.Color with { A = Math.Clamp(alphaFactor, 0, 1) >= cutoff ? byte.MaxValue : (byte)0 };
                 }
                 materials.Add(mat);
                 doc.Materials.Add(mat);
