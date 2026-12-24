@@ -198,6 +198,26 @@ public class GlbTextureImportTests
         AssertOpaqueAndBlendedTextures(GlbSceneReader.Load(output), png);
     }
 
+    [Fact]
+    public void Load_TexturedMaskRetainsExistingBlendApproximation()
+    {
+        byte[] png = Convert.FromBase64String(TransparentPng);
+        using var input = RewriteGlb(CreateSource("image/png", png), root =>
+        {
+            var material = root["materials"]![0]!.AsObject();
+            material["alphaMode"] = "MASK";
+            material["pbrMetallicRoughness"]!["baseColorFactor"]![3] = 0.75;
+            material["alphaCutoff"] = 0.5;
+        });
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        var masked = scene.Materials[0];
+        Assert.Equal(191, masked.Color.A);
+        Assert.Equal(png, Assert.Single(scene.Textures, t => t.Id == masked.TextureId).Data);
+    }
+
     private static void AssertOpaqueAndBlendedTextures(SceneDocument scene, byte[] original)
     {
         Assert.Equal(2, scene.Textures.Count);
