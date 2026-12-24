@@ -11,7 +11,7 @@ public static partial class SceneClash
     /// <param name="toleranceMetres">Inclusive maximum distance between corresponding vertices, in metres.</param>
     /// <param name="cancellationToken">Cancellation token for the query.</param>
     /// <returns>One zero-distance result per element pair with at least one matching instance.</returns>
-    /// <remarks>Topology, vertex order and effective index order must match. Material and names do not affect the query.</remarks>
+    /// <remarks>Topology, vertex order and effective index order (including mirrored triangle winding) must match. Material and names do not affect the query.</remarks>
     public static SceneClashTest FindDuplicates(SceneDocument scene, IEnumerable<long> first, IEnumerable<long> second,
         double toleranceMetres = 0, CancellationToken cancellationToken = default)
     {
@@ -29,19 +29,22 @@ public static partial class SceneClash
         int aCount = a.Indices.Count == 0 ? a.Vertices.Count : a.Indices.Count;
         int bCount = b.Indices.Count == 0 ? b.Vertices.Count : b.Indices.Count;
         if (aCount != bCount) return false;
-        if (a.Id != b.Id)
+        var transformA = first.Transform ?? Transform3d.Identity;
+        var transformB = second.Transform ?? Transform3d.Identity;
+        bool reverse = a.Topology == SceneTopology.Triangles && transformA != transformB &&
+            PlacedTriangleWinding.IsMirrored(transformA) != PlacedTriangleWinding.IsMirrored(transformB);
+        if (a.Id != b.Id || reverse)
         {
             for (int i = 0; i < aCount; i++)
             {
                 token.ThrowIfCancellationRequested();
                 int ai = a.Indices.Count == 0 ? i : a.Indices[i];
-                int bi = b.Indices.Count == 0 ? i : b.Indices[i];
+                int j = reverse ? (i % 3) switch { 1 => i + 1, 2 => i - 1, _ => i } : i;
+                int bi = b.Indices.Count == 0 ? j : b.Indices[j];
                 if (ai != bi) return false;
             }
         }
 
-        var transformA = first.Transform ?? Transform3d.Identity;
-        var transformB = second.Transform ?? Transform3d.Identity;
         if (a.Id == b.Id && transformA == transformB) return true;
         for (int i = 0; i < a.Vertices.Count; i++)
         {
