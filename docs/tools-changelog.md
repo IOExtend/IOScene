@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- GLB import evaluates constant untextured MASK opacity against alphaCutoff before quantization; textured masks retain their existing blend approximation.
 - Revision comparison uses placed triangle winding for mirrored instances, not just their stored indices.
 - Compare effective triangle winding in duplicate geometry queries so mirrored placements match their baked equivalents, not reversed fronts.
 - Preserve complete OBJ object and group names across line continuations.
