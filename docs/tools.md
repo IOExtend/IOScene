@@ -116,7 +116,8 @@ below the requested minimum, and keeps zero-depth contacts. `SceneClash.FindBoun
 overlap metric and reports the centre of overlapping instance boxes without checking their surfaces. A box
 overlap can include empty space. These two queries approximate depth using bounds.
 
-`SceneClash.FindDuplicates` compares placed vertices and effective index order within a tolerance in metres.
+`SceneClash.FindDuplicates` compares placed vertices and effective index order within a tolerance in metres, including
+triangle winding reversal for mirrored placements. Lines and points retain their authored index order.
 It reports a pair when any two of its instances match, independent of material and display name.
 
 `SceneClash.FindSolidContainments` finds a closed mesh that is fully enclosed by another closed mesh
