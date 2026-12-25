@@ -24,7 +24,9 @@ ObjSceneWriter.Save(scene, "model.obj");
 ```
 
 `GlbSceneReader.Load` reads embedded float32 positions and normals, unsigned indices, base material colours and
-the roughness and metallic factors, clamped to 0 to 1. For a declared glTF material, each omitted factor defaults
+the roughness and metallic factors, clamped to 0 to 1. The stream overload also reads forward-only streams,
+such as compressed archive entries, starting at the current position. It leaves the stream open after the
+complete declared GLB container, ignoring unknown trailing extension chunks. For a declared glTF material, each omitted factor defaults
 to 1, even when the entire metallic-roughness block is absent.
 It also imports the `TEXCOORD_0` set (float32 or normalized unsigned 8- and 16-bit components), including
 sparse replacements over a dense base or implicit zeros. It converts the vertical origin to IOScene's bottom origin.
