@@ -14,6 +14,8 @@
 ### Fixed
 
 - GLB import evaluates constant untextured MASK opacity against alphaCutoff before quantization; textured masks retain their existing blend approximation.
+- GLB import accepts integral decimal and exponent notation for scene, node, attribute accessor and material references,
+  and rejects fractional references with `InvalidDataException`.
 - Revision comparison uses placed triangle winding for mirrored instances, not just their stored indices.
 - Compare effective triangle winding in duplicate geometry queries so mirrored placements match their baked equivalents, not reversed fronts.
 - Preserve complete OBJ object and group names across line continuations.
