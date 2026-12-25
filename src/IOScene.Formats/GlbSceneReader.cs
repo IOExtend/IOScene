@@ -209,7 +209,7 @@ public static class GlbSceneReader
                 bool newGeometry = false;
                 if (!geometryIds.TryGetValue((meshIndex, primIndex), out int? geometryId))
                 {
-                    var positions = ReadVec3Accessor(posAccIdx.GetInt32(), accessors, bufferViews, binBuffer, quantized, normal: false);
+                    var positions = ReadVec3Accessor(ReadGltfInt(posAccIdx, "POSITION accessor"), accessors, bufferViews, binBuffer, quantized, normal: false);
                     if (positions.Count == 0)
                     {
                         geometryId = null;
@@ -230,7 +230,7 @@ public static class GlbSceneReader
                         List<Vector3d>? normals = null;
                         if (attrs.TryGetProperty("NORMAL", out var normAccIdx))
                         {
-                            normals = ReadVec3Accessor(normAccIdx.GetInt32(), accessors, bufferViews, binBuffer, quantized, normal: true);
+                            normals = ReadVec3Accessor(ReadGltfInt(normAccIdx, "NORMAL accessor"), accessors, bufferViews, binBuffer, quantized, normal: true);
                         }
 
                         if (indices is not null && indices.Any(index => (uint)index >= positions.Count))
@@ -258,7 +258,7 @@ public static class GlbSceneReader
                 int? matId = null;
                 if (prim.TryGetProperty("material", out var mProp))
                 {
-                    int mid = mProp.GetInt32();
+                    int mid = ReadGltfInt(mProp, "primitive.material");
                     if (mid >= 0 && mid < materials.Count) matId = mid;
                 }
                 else
@@ -311,14 +311,14 @@ public static class GlbSceneReader
         {
             var nodes = nodesEl.EnumerateArray().ToArray();
             var scenes = scenesEl.EnumerateArray().ToArray();
-            int sceneIndex = root.TryGetProperty("scene", out var sceneProp) ? sceneProp.GetInt32() : 0;
+            int sceneIndex = root.TryGetProperty("scene", out var sceneProp) ? ReadGltfInt(sceneProp, "scene") : 0;
             if (sceneIndex >= 0 && sceneIndex < scenes.Length &&
                 scenes[sceneIndex].TryGetProperty("nodes", out var rootNodes))
             {
                 // glTF node hierarchy is a strict tree: reaching a node twice (shared child, repeated root, cycle) is invalid.
                 var visited = new HashSet<int>();
                 var stack = new Stack<(int Node, Transform3d ParentWorld)>();
-                foreach (var rootNode in rootNodes.EnumerateArray().Reverse()) stack.Push((rootNode.GetInt32(), Transform3d.Identity));
+                foreach (var rootNode in rootNodes.EnumerateArray().Reverse()) stack.Push((ReadGltfInt(rootNode, "scene.nodes"), Transform3d.Identity));
 
                 while (stack.Count > 0)
                 {
@@ -337,12 +337,12 @@ public static class GlbSceneReader
                     var world = ReadNodeTransform(node).Then(parentWorld);
                     if (node.TryGetProperty("mesh", out var meshProp))
                     {
-                        Instantiate(meshProp.GetInt32(), world, node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null);
+                        Instantiate(ReadGltfInt(meshProp, "node.mesh"), world, node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null);
                     }
 
                     if (node.TryGetProperty("children", out var children))
                     {
-                        foreach (var child in children.EnumerateArray().Reverse()) stack.Push((child.GetInt32(), world));
+                        foreach (var child in children.EnumerateArray().Reverse()) stack.Push((ReadGltfInt(child, "node.children"), world));
                     }
                 }
             }
@@ -524,7 +524,7 @@ public static class GlbSceneReader
 
     private static Vector2d[]? ReadPrimaryUvs(JsonElement attributes, JsonElement[] accessors, JsonElement[] views,
         byte[] data, int positionCount, bool quantized) => attributes.TryGetProperty("TEXCOORD_0", out var index)
-            ? ReadUvAccessor(index.GetInt32(), accessors, views, data, positionCount, quantized)
+            ? ReadUvAccessor(ReadGltfInt(index, "texture coordinate accessor"), accessors, views, data, positionCount, quantized)
             : null;
 
     private static Vector2d[]? ReadUvAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
