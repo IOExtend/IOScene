@@ -26,7 +26,7 @@ public static class GlbSceneReader
         return Load(fs, Path.GetFileNameWithoutExtension(filePath), Path.GetFileName(filePath), filePath);
     }
 
-    /// <summary>Reads a GLB from a seekable stream. The stream remains open.</summary>
+    /// <summary>Reads one GLB from a readable stream (including forward-only streams). The stream remains open.</summary>
     /// <param name="stream">Stream positioned at the GLB header.</param>
     /// <param name="documentTitle">Name of the resulting scene.</param>
     public static SceneDocument Load(Stream stream, string documentTitle = "Imported GLB Model")
@@ -37,8 +37,8 @@ public static class GlbSceneReader
 
     private static SceneDocument Load(Stream stream, string documentTitle, string modelKey, string? path)
     {
-        if (!stream.CanSeek) throw new NotSupportedException("GLB input must be seekable.");
-        long start = stream.Position;
+        bool seekable = stream.CanSeek;
+        long start = seekable ? stream.Position : 0;
         using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
 
         // Header: 12 bytes
@@ -55,9 +55,9 @@ public static class GlbSceneReader
         }
 
         uint totalLength = reader.ReadUInt32();
-        if (totalLength < 20 || totalLength > stream.Length - start)
+        if (totalLength < 20 || (seekable && totalLength > stream.Length - start))
             throw new InvalidDataException("The GLB length is outside the input stream.");
-        long containerEnd = start + totalLength;
+        long remaining = totalLength - 20L;
 
         // Chunk 0: JSON
         uint jsonChunkLength = reader.ReadUInt32();
@@ -69,27 +69,68 @@ public static class GlbSceneReader
 
         byte[] jsonBytes = ReadChunk(jsonChunkLength);
 
-        // Chunk 1: BIN (optional)
+        // The BIN chunk, when present, is second. Ignore extension chunks after the
+        // standard chunks, but consume the declared container so another GLB can follow.
         byte[]? binBuffer = null;
-        if (stream.Position < containerEnd)
+        bool second = true;
+        while (remaining > 0)
         {
-            if (containerEnd - stream.Position < 8)
+            if (remaining < 8)
                 throw new InvalidDataException("The GLB chunk header is truncated.");
-            uint binChunkLength = reader.ReadUInt32();
-            uint binChunkType = reader.ReadUInt32();
-            if (binChunkType == ChunkBin)
+            uint chunkLength = reader.ReadUInt32();
+            uint chunkType = reader.ReadUInt32();
+            remaining -= 8;
+            if (second && chunkType == ChunkBin)
+                binBuffer = ReadChunk(chunkLength);
+            else
             {
-                binBuffer = ReadChunk(binChunkLength);
+                CheckChunkLength(chunkLength);
+                if (seekable) stream.Seek(chunkLength, SeekOrigin.Current);
+                else CopyChunk(chunkLength, Stream.Null);
+                remaining -= chunkLength;
             }
+            second = false;
         }
 
         byte[] ReadChunk(uint length)
         {
-            if (length > Array.MaxLength || length > containerEnd - stream.Position || length % 4 != 0)
+            CheckChunkLength(length);
+            if (length > Array.MaxLength)
                 throw new InvalidDataException("The GLB chunk length is outside the container.");
-            byte[] data = reader.ReadBytes((int)length);
-            if (data.Length != length) throw new EndOfStreamException("The GLB chunk is truncated.");
+            byte[] data;
+            if (seekable || length <= 8192)
+            {
+                data = reader.ReadBytes((int)length);
+                if (data.Length != length) throw new EndOfStreamException("The GLB chunk is truncated.");
+            }
+            else
+            {
+                // A forward-only stream cannot confirm the declared size until it arrives.
+                // Grow storage as bytes are delivered rather than reserving the whole chunk up front.
+                using var buffer = new MemoryStream();
+                CopyChunk(length, buffer);
+                data = buffer.ToArray();
+            }
+            remaining -= length;
             return data;
+        }
+
+        void CheckChunkLength(uint length)
+        {
+            if (length > remaining || length % 4 != 0)
+                throw new InvalidDataException("The GLB chunk length is outside the container.");
+        }
+
+        void CopyChunk(uint length, Stream destination)
+        {
+            Span<byte> scratch = stackalloc byte[8192];
+            while (length != 0)
+            {
+                int count = (int)Math.Min(length, (uint)scratch.Length);
+                stream.ReadExactly(scratch[..count]);
+                destination.Write(scratch[..count]);
+                length -= (uint)count;
+            }
         }
 
         var doc = new SceneDocument { Title = documentTitle };
