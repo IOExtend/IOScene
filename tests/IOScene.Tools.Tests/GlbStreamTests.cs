@@ -55,10 +55,10 @@ public class GlbStreamTests
     [InlineData(true, false, 8, 12)]
     [InlineData(false, true, 8, 12)]
     [InlineData(true, true, 8, 12)]
-    [InlineData(false, false, 4, 3)] // Unaligned length
-    [InlineData(true, false, 4, 3)]
-    [InlineData(false, true, 4, 3)]
-    [InlineData(true, true, 4, 3)]
+    [InlineData(false, false, 3, 3)] // Unaligned length ending at the container length
+    [InlineData(true, false, 3, 3)]
+    [InlineData(false, true, 3, 3)]
+    [InlineData(true, true, 3, 3)]
     [InlineData(false, false, 0, null)] // Partial header
     [InlineData(true, false, 0, null)]
     [InlineData(false, true, 0, null)]
