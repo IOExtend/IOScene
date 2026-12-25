@@ -46,6 +46,7 @@ Optional or required `KHR_texture_transform` offset, scale and rotation for a su
 before converting the UV origin. IOScene retains just one set per primitive: the set used by the base-color
 texture, or `TEXCOORD_0` when no supported base-color texture is bound.
 External and data URIs, other maps and clamp/mirror wrapping are not imported.
+Integer references in the supported scene graph, primitives and accessors may use integral decimals or exponent notation; nonintegral values are not rounded to indices.
 It flattens the node placements into one model and imports all seven core primitive modes: points, lines,
 line loops and strips, triangles, triangle strips and fans. Non-indexed points, separate lines and triangles remain
 non-indexed. Loops, strips and fans are expanded into explicit
