@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using IOScene.Formats;
 
@@ -34,6 +35,53 @@ public class GlbStreamTests
         Assert.Equal(Vector3d.Zero, Assert.Single(Assert.Single(next.Geometries).Vertices));
         Assert.Equal(29 + first.Length + second.Length, source.Position);
         Assert.Equal(73, input.ReadByte());
+    }
+
+    [Theory]
+    [InlineData(false, false)] // Large BIN
+    [InlineData(true, false)] // Small JSON
+    [InlineData(false, true)] // Trailing extension
+    public void Load_ReportsAnInterruptedForwardOnlyStream(bool jsonOnly, bool extensionChunks)
+    {
+        byte[] complete = MakeGlb(binary: !jsonOnly, extensionChunks);
+        using var source = new MemoryStream(complete, 0, complete.Length - 4);
+        using var input = new ForwardOnlyStream(source);
+
+        Assert.Throws<EndOfStreamException>(() => GlbSceneReader.Load(input));
+    }
+
+    [Theory]
+    [InlineData(false, false, 8, 12)] // Length exceeds the remaining data
+    [InlineData(true, false, 8, 12)]
+    [InlineData(false, true, 8, 12)]
+    [InlineData(true, true, 8, 12)]
+    [InlineData(false, false, 4, 3)] // Unaligned length
+    [InlineData(true, false, 4, 3)]
+    [InlineData(false, true, 4, 3)]
+    [InlineData(true, true, 4, 3)]
+    [InlineData(false, false, 0, null)] // Partial header
+    [InlineData(true, false, 0, null)]
+    [InlineData(false, true, 0, null)]
+    [InlineData(true, true, 0, null)]
+    public void Load_RejectsAnInvalidTrailingChunk(bool forwardOnly, bool binary, int payloadBytes, int? declaredLength)
+    {
+        byte[] original = MakeGlb(binary, extensionChunks: false);
+        int tailLength = declaredLength.HasValue ? 8 + payloadBytes : 4;
+        int containerLength = original.Length + tailLength;
+        byte[] data = new byte[containerLength + 1];
+        original.CopyTo(data, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(8), (uint)containerLength);
+        if (declaredLength is int length)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(original.Length), (uint)length);
+            BinaryPrimitives.WriteUInt32LittleEndian(data.AsSpan(original.Length + 4), 0x41424344u);
+        }
+        data[^1] = 73;
+        using var source = new MemoryStream(data);
+        using Stream input = forwardOnly ? new ForwardOnlyStream(source) : source;
+
+        Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
+        Assert.True(source.Position <= containerLength);
     }
 
     private static byte[] MakeGlb(bool binary, bool extensionChunks)
