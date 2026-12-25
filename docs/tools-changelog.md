@@ -3,7 +3,9 @@
 
 ### Added
 
-- GLB import accepts forward-only streams and consumes exactly one container, ignoring trailing extension chunks.
+- GLB import accepts forward-only streams and consumes exactly one container, ignoring well-formed trailing extension chunks.
+  A truncated chunk header or an extension chunk whose length is unaligned or outside the declared container
+  is now rejected rather than ignored.
 - GLB import decodes static mesh positions, normals and UVs using `KHR_mesh_quantization`.
 - GLB import accepts required `KHR_texture_transform` for the existing base-colour texture preview, including quantized UVs.
 
