@@ -123,12 +123,13 @@ public static class ObjSceneReader
                     if (vertex >= 0) pointIndices.Add(new(vertex, -1, -1));
                 }
             }
-            else if (IsGeometryRecord(span, 'o') || IsGeometryRecord(span, 'g'))
+            else if (IsGeometryRecord(span, 'o') || IsGeometryRecord(span, 'g') || span.SequenceEqual("o") || span.SequenceEqual("g"))
             {
                 AddObject();
                 // Unlike numeric records, object/group names retain their literal text, including '#'.
                 var record = ReadContinuedRecord(reader, line, stripComments: false).AsSpan().TrimStart();
-                currentMeshName = record[1..].Trim().ToString();
+                var name = record[1..].Trim();
+                currentMeshName = name.IsEmpty ? "DefaultMesh" : name.ToString();
             }
         }
 
