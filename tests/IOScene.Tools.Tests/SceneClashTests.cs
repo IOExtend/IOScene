@@ -269,6 +269,18 @@ public class SceneClashTests
     }
 
     [Fact]
+    public void BoundingBoxOverlaps_DoNotCopyNearlyFullVertexSelections()
+    {
+        var full = CreateGridScene(omittedVertex: false);
+        var nearlyFull = CreateGridScene(omittedVertex: true);
+        var fullBytes = MeasureOverlapAllocation(full);
+        var nearlyFullBytes = MeasureOverlapAllocation(nearlyFull);
+
+        Assert.True(nearlyFullBytes <= fullBytes + 64 * 1024,
+            $"A nearly full selection allocated {nearlyFullBytes} bytes per query against {fullBytes} bytes for a full selection.");
+    }
+
+    [Fact]
     public void HardClashes_RetainZeroDepthSurfaceContacts()
     {
         var scene = new SceneDocument();
@@ -410,6 +422,42 @@ public class SceneClashTests
         var open = scene.AddMesh("Open", [new(1, 1, 1), new(2, 1, 1), new(1, 2, 1)], []);
 
         Assert.Throws<InvalidDataException>(() => SceneClash.FindSolidContainments(scene, [open.Id], [outer.Id]));
+    }
+
+    private static SceneDocument CreateGridScene(bool omittedVertex)
+    {
+        var scene = new SceneDocument();
+        AddBox(scene, "Box", new(-1, -1, -1), 12);
+        for (int grid = 0; grid < 40; grid++)
+        {
+            var vertices = new Vector3d[101 * 101];
+            for (int y = 0; y < 101; y++)
+            {
+                for (int x = 0; x < 101; x++) vertices[y * 101 + x] = new(x * 0.1, y * 0.1, 0);
+            }
+            var indices = new int[vertices.Length - (omittedVertex ? 1 : 0)];
+            for (int i = 0; i < indices.Length; i++) indices[i] = i;
+            var element = scene.AddMesh($"Grid {grid}", vertices, indices);
+            scene.Geometries[^1].Topology = SceneTopology.Points;
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[^1].Id,
+                Transform = Transform3d.Translate(new(0, 0, 0)),
+            });
+        }
+        return scene;
+    }
+
+    private static long MeasureOverlapAllocation(SceneDocument scene)
+    {
+        long[] grids = scene.Elements.Where(element => element.Name.StartsWith("Grid ", StringComparison.Ordinal))
+            .Select(element => element.Id).ToArray();
+        long box = scene.Elements.Single(element => element.Name == "Box").Id;
+        SceneClash.FindBoundingBoxOverlaps(scene, grids, [box]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        SceneClash.FindBoundingBoxOverlaps(scene, grids, [box]);
+        return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
     private sealed class CountingVertexList(Vector3d[] vertices) : IReadOnlyList<Vector3d>

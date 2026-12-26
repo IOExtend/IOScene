@@ -43,8 +43,9 @@ public static partial class SceneClash
         var meshBounds = query == Query.Hard ? new List<BoundingBox3d>() : null;
         var solids = query == Query.Containment ? new List<ClosedSolid>() : null;
         // Distinct referenced vertex indices are collected once per geometry and query.
-        // A null selection marks a geometry whose vertices are all referenced.
-        var referencedIndices = query is Query.Overlap or Query.Hard ? new Dictionary<int, int[]?>() : null;
+        // A null selection marks a geometry whose vertices are all referenced; otherwise
+        // the shorter of the referenced and omitted index lists is stored.
+        var referencedIndices = query is Query.Overlap or Query.Hard ? new Dictionary<int, VertexSelection?>() : null;
         var geometryUses = new Dictionary<int, int>();
         if (referencedIndices is not null)
         {
@@ -85,32 +86,20 @@ public static partial class SceneClash
                 // collect their distinct indices once per geometry and place each vertex once per instance.
                 if (referencedIndices is not null && geometry.Indices.Count != 0)
                 {
-                    if (geometryUses[geometry.Id] == 1)
+                    if (geometryUses[geometry.Id] == 1 && !referencedIndices.ContainsKey(geometry.Id))
                     {
                         // A mesh placed once accumulates its bounds while references are marked,
                         // so its selection is never materialized or retained.
                         bounds = ReferencedBounds(geometry, transform, ref marks, cancellationToken);
+                        geometryUses.Remove(geometry.Id);
                     }
                     else
                     {
-                        if (!referencedIndices.TryGetValue(geometry.Id, out var distinct))
-                            referencedIndices[geometry.Id] = distinct = DistinctIndices(geometry, ref marks, cancellationToken);
-                        if (distinct is null)
-                        {
-                            foreach (var vertex in geometry.Vertices)
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
-                            }
-                        }
-                        else
-                        {
-                            foreach (int index in distinct)
-                            {
-                                cancellationToken.ThrowIfCancellationRequested();
-                                bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[index], transform));
-                            }
-                        }
+                        if (!referencedIndices.TryGetValue(geometry.Id, out var selection))
+                            referencedIndices[geometry.Id] = selection = DistinctIndices(geometry, ref marks, cancellationToken);
+                        bounds = SelectionBounds(geometry, selection, transform, cancellationToken);
+                        // Release the cached selection after the last selected placement.
+                        if (--geometryUses[geometry.Id] == 0) referencedIndices.Remove(geometry.Id);
                     }
                 }
                 else
@@ -280,18 +269,59 @@ public static partial class SceneClash
         return test;
     }
 
-    // Returns null when every vertex is referenced; otherwise the distinct referenced indices.
-    private static int[]? DistinctIndices(SceneGeometry geometry, ref ulong[]? marks, CancellationToken cancellationToken)
+    // Returns null when every vertex is referenced; otherwise the distinct referenced indices,
+    // or the omitted ones when most vertices are referenced.
+    private static VertexSelection? DistinctIndices(SceneGeometry geometry, ref ulong[]? marks,
+        CancellationToken cancellationToken)
     {
         int seen = MarkReferencedVertices(geometry, ref marks, cancellationToken);
-        if (seen == geometry.Vertices.Count) return null;
-        var distinct = new int[seen];
+        int count = geometry.Vertices.Count;
+        if (seen == count) return null;
+        int omitted = count - seen;
+        bool excluded = omitted < seen;
+        // Storing the shorter side keeps a nearly full selection from copying the whole table.
+        var indices = new int[excluded ? omitted : seen];
         int next = 0;
-        for (int index = 0; index < geometry.Vertices.Count; index++)
+        for (int index = 0; index < count; index++)
         {
-            if ((marks![index >> 6] & (1UL << (index & 63))) != 0) distinct[next++] = index;
+            bool marked = (marks![index >> 6] & (1UL << (index & 63))) != 0;
+            if (marked != excluded) indices[next++] = index;
         }
-        return distinct;
+        return new(indices, excluded);
+    }
+
+    private static BoundingBox3d SelectionBounds(SceneGeometry geometry, VertexSelection? selection, Transform3d transform,
+        CancellationToken cancellationToken)
+    {
+        var bounds = BoundingBox3d.Empty;
+        if (selection is not { } selected)
+        {
+            foreach (var vertex in geometry.Vertices)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
+            }
+            return bounds;
+        }
+        if (!selected.Excluded)
+        {
+            foreach (int index in selected.Indices)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[index], transform));
+            }
+            return bounds;
+        }
+        int next = 0;
+        int position = 0;
+        foreach (var vertex in geometry.Vertices)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (next < selected.Indices.Length && selected.Indices[next] == position) next++;
+            else bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
+            position++;
+        }
+        return bounds;
     }
 
     private static BoundingBox3d ReferencedBounds(SceneGeometry geometry, Transform3d transform, ref ulong[]? marks,
@@ -415,6 +445,7 @@ public static partial class SceneClash
 
     private enum Query { Intersection, Clearance, Hard, Overlap, Duplicate, Containment }
 
+    private readonly record struct VertexSelection(int[] Indices, bool Excluded);
     private readonly record struct Primitive(long ElementId, BoundingBox3d Bounds,
         Vector3d A = default, Vector3d B = default, Vector3d C = default, Vector3d Normal = default, int MeshIndex = -1);
     private sealed record Node(BoundingBox3d Bounds, int Start, int Count, Node? First = null, Node? Second = null);
