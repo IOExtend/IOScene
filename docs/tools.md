@@ -61,7 +61,7 @@ by object or group, with separate geometry for each topology. Vertex, normal, te
 Concave faces with a simple planar boundary and up to 256 vertices are triangulated without filling their
 indentations. Convex faces, larger faces and faces the importer cannot subdivide retain fan triangulation.
 The reader ignores inline comments on numeric geometry records before checking for continuations; object and group names retain their literal text. It preserves per-corner normal
-directions when every triangle corner in the group has a finite, nonzero normal. An unfinished normal record is unusable.
+directions when every triangle corner in the group has a finite, nonzero normal. An unusable normal record, including an empty or unfinished one, still occupies its OBJ index. A vertex position record that cannot be read rejects the import instead of shifting subsequent position indices.
 Complete per-corner face texture coordinates are retained independently of normals, with seams preserved.
 An unusable texture-coordinate record still occupies its OBJ index.
 The reader assumes metres with Z up and ignores MTL libraries.
