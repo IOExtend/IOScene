@@ -64,9 +64,15 @@ public static partial class SceneClash
             if (query is Query.Overlap or Query.Hard or Query.Duplicate)
             {
                 var bounds = BoundingBox3d.Empty;
-                foreach (var vertex in geometry.Vertices)
+                // Duplicate matching compares the complete authored vertex table. For a clash
+                // only the vertices referenced by placed primitives contribute to its bounds.
+                var boundsIndices = geometry.Indices;
+                bool indexedBounds = query != Query.Duplicate && boundsIndices.Count != 0;
+                int boundsCount = indexedBounds ? boundsIndices.Count : geometry.Vertices.Count;
+                for (int i = 0; i < boundsCount; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    var vertex = geometry.Vertices[indexedBounds ? boundsIndices[i] : i];
                     bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
                 }
                 if (bounds.IsEmpty) continue;
