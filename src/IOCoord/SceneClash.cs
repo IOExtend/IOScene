@@ -326,8 +326,9 @@ public static partial class SceneClash
         return bounds;
     }
 
-    // Other list implementations may walk to the position on every lookup.
-    private static bool HasDirectLookup(IReadOnlyList<Vector3d> vertices) => vertices is Vector3d[] or List<Vector3d>;
+    // Other implementations, including List subclasses, may walk to the position on every lookup.
+    private static bool HasDirectLookup(IReadOnlyList<Vector3d> vertices) =>
+        vertices is Vector3d[] || vertices.GetType() == typeof(List<Vector3d>);
 
     private static BoundingBox3d ReferencedBounds(SceneGeometry geometry, Transform3d transform, ref ulong[]? marks,
         CancellationToken cancellationToken)

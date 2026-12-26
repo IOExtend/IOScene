@@ -274,6 +274,30 @@ public class SceneClashTests
     }
 
     [Theory]
+    [InlineData(new[] { 0, 1, 2, 3, 4, 5, 6, 7 }, 1)]
+    [InlineData(new[] { 1, 4, 6 }, 2)]
+    public void BoundingBoxOverlaps_EnumerateDerivedVertexListsSequentially(int[] indices, int placements)
+    {
+        var scene = new SceneDocument();
+        var vertices = new DerivedVertexList(Enumerable.Range(0, 8).Select(i => new Vector3d(i, 0, 0)));
+        var element = scene.AddMesh("Points", vertices, indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        if (placements == 2)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5)),
+            });
+        }
+        var box = AddBox(scene, "Box", new(3, -0.5, placements == 2 ? 4.5 : -0.5), 1);
+
+        Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [box.Id]).Clashes);
+        Assert.Equal(0, vertices.IndexerAccesses);
+    }
+
+    [Theory]
     [InlineData(1)]
     [InlineData(2)]
     public void BoundingBoxOverlaps_ScanIndexListsSequentially(int placements)
@@ -515,6 +539,20 @@ public class SceneClashTests
         }
 
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class DerivedVertexList(IEnumerable<Vector3d> vertices) : List<Vector3d>(vertices), IReadOnlyList<Vector3d>
+    {
+        public int IndexerAccesses { get; private set; }
+
+        Vector3d IReadOnlyList<Vector3d>.this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return this[index];
+            }
+        }
     }
 
     private sealed class CountingIndexList(int[] indices) : IReadOnlyList<int>
