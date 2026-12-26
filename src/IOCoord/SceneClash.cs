@@ -43,7 +43,21 @@ public static partial class SceneClash
         var meshBounds = query == Query.Hard ? new List<BoundingBox3d>() : null;
         var solids = query == Query.Containment ? new List<ClosedSolid>() : null;
         // Distinct referenced vertex indices are collected once per geometry and query.
-        var referencedIndices = query == Query.Duplicate ? null : new Dictionary<int, int[]>();
+        // A null selection marks a geometry whose vertices are all referenced.
+        var referencedIndices = query == Query.Duplicate ? null : new Dictionary<int, int[]?>();
+        var geometryUses = new Dictionary<int, int>();
+        if (referencedIndices is not null)
+        {
+            foreach (var instance in scene.Instances)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!left.Contains(instance.ElementId) && !right.Contains(instance.ElementId)) continue;
+                var geometry = geometries[instance.GeometryId];
+                if (query is not (Query.Overlap or Query.Duplicate) && geometry.Topology != SceneTopology.Triangles) continue;
+                geometryUses[geometry.Id] = geometryUses.GetValueOrDefault(geometry.Id) + 1;
+            }
+        }
+        ulong[]? marks = null;
         for (int placement = 0; placement < scene.Instances.Count; placement++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -71,12 +85,32 @@ public static partial class SceneClash
                 // collect their distinct indices once per geometry and place each vertex once per instance.
                 if (referencedIndices is not null && geometry.Indices.Count != 0)
                 {
-                    if (!referencedIndices.TryGetValue(geometry.Id, out var distinct))
-                        referencedIndices[geometry.Id] = distinct = DistinctIndices(geometry);
-                    foreach (int index in distinct)
+                    if (geometryUses[geometry.Id] == 1)
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[index], transform));
+                        // A mesh placed once accumulates its bounds while references are marked,
+                        // so its selection is never materialized or retained.
+                        bounds = ReferencedBounds(geometry, transform, ref marks);
+                    }
+                    else
+                    {
+                        if (!referencedIndices.TryGetValue(geometry.Id, out var distinct))
+                            referencedIndices[geometry.Id] = distinct = DistinctIndices(geometry, ref marks);
+                        if (distinct is null)
+                        {
+                            for (int i = 0; i < geometry.Vertices.Count; i++)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[i], transform));
+                            }
+                        }
+                        else
+                        {
+                            foreach (int index in distinct)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[index], transform));
+                            }
+                        }
                     }
                 }
                 else
@@ -246,17 +280,58 @@ public static partial class SceneClash
         return test;
     }
 
-    private static int[] DistinctIndices(SceneGeometry geometry)
+    // Returns null when every vertex is referenced; otherwise the distinct referenced indices.
+    private static int[]? DistinctIndices(SceneGeometry geometry, ref ulong[]? marks)
     {
-        var seen = new bool[geometry.Vertices.Count];
-        var distinct = new List<int>();
-        foreach (int index in geometry.Indices)
+        int seen = MarkReferencedVertices(geometry, ref marks);
+        if (seen == geometry.Vertices.Count) return null;
+        var distinct = new int[seen];
+        int next = 0;
+        for (int index = 0; index < geometry.Vertices.Count; index++)
         {
-            if (seen[index]) continue;
-            seen[index] = true;
-            distinct.Add(index);
+            if ((marks![index >> 6] & (1UL << (index & 63))) != 0) distinct[next++] = index;
         }
-        return [.. distinct];
+        return distinct;
+    }
+
+    private static BoundingBox3d ReferencedBounds(SceneGeometry geometry, Transform3d transform, ref ulong[]? marks)
+    {
+        var table = PrepareMarks(geometry.Vertices.Count, ref marks);
+        var indices = geometry.Indices;
+        var bounds = BoundingBox3d.Empty;
+        for (int i = 0; i < indices.Count; i++)
+        {
+            int index = indices[i];
+            ulong bit = 1UL << (index & 63);
+            if ((table[index >> 6] & bit) != 0) continue;
+            table[index >> 6] |= bit;
+            bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[index], transform));
+        }
+        return bounds;
+    }
+
+    private static int MarkReferencedVertices(SceneGeometry geometry, ref ulong[]? marks)
+    {
+        var table = PrepareMarks(geometry.Vertices.Count, ref marks);
+        var indices = geometry.Indices;
+        int seen = 0;
+        for (int i = 0; i < indices.Count; i++)
+        {
+            int index = indices[i];
+            ulong bit = 1UL << (index & 63);
+            if ((table[index >> 6] & bit) != 0) continue;
+            table[index >> 6] |= bit;
+            seen++;
+        }
+        return seen;
+    }
+
+    private static ulong[] PrepareMarks(int vertexCount, ref ulong[]? marks)
+    {
+        int words = (vertexCount + 63) >> 6;
+        if (marks is null || marks.Length < words) marks = new ulong[words];
+        else Array.Clear(marks, 0, words);
+        return marks;
     }
 
     private static Vector3d PlaceVertex(Vector3d vertex, Transform3d transform)
