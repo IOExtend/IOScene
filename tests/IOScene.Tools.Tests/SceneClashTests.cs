@@ -209,6 +209,65 @@ public class SceneClashTests
         Assert.InRange(indices.AccessCount, count + 2048, count + 2048 + 1024);
     }
 
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 2)]
+    public void BoundingBoxOverlaps_EnumerateWholeVertexTablesSequentially(bool indexed, int placements)
+    {
+        var scene = new SceneDocument();
+        var vertices = new CountingVertexList(
+        [
+            new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0),
+            new(0, 0, 1), new(1, 0, 1), new(0, 1, 1), new(1, 1, 1),
+        ]);
+        int[] indices = indexed ? [0, 1, 2, 3, 4, 5, 6, 7] : [];
+        var element = scene.AddMesh("Points", vertices, indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        for (int placement = 1; placement < placements; placement++)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5 * placement)),
+            });
+        }
+        var other = AddBox(scene, "Box", new(-0.5, -0.5, -0.5), 1);
+
+        Assert.NotEmpty(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [other.Id]).Clashes);
+        Assert.Equal(0, vertices.IndexerAccesses);
+        Assert.True(vertices.Enumerations > 0);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void BoundingBoxOverlaps_ScanIndexListsSequentially(int placements)
+    {
+        var scene = new SceneDocument();
+        var indices = new CountingIndexList([0, 1, 2, 3, 4, 5]);
+        var element = scene.AddMesh("Points",
+        [
+            new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0), new(0, 0, 1), new(1, 0, 1),
+        ], indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        for (int placement = 1; placement < placements; placement++)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5 * placement)),
+            });
+        }
+        var other = AddBox(scene, "Box", new(-0.5, -0.5, -0.5), 1);
+
+        Assert.NotEmpty(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [other.Id]).Clashes);
+        Assert.Equal(0, indices.IndexerAccesses);
+        Assert.True(indices.Enumerations > 0);
+    }
+
     [Fact]
     public void HardClashes_RetainZeroDepthSurfaceContacts()
     {
@@ -351,6 +410,54 @@ public class SceneClashTests
         var open = scene.AddMesh("Open", [new(1, 1, 1), new(2, 1, 1), new(1, 2, 1)], []);
 
         Assert.Throws<InvalidDataException>(() => SceneClash.FindSolidContainments(scene, [open.Id], [outer.Id]));
+    }
+
+    private sealed class CountingVertexList(Vector3d[] vertices) : IReadOnlyList<Vector3d>
+    {
+        public int IndexerAccesses { get; private set; }
+        public int Enumerations { get; private set; }
+        public int Count => vertices.Length;
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return vertices[index];
+            }
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            Enumerations++;
+            return ((IEnumerable<Vector3d>)vertices).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class CountingIndexList(int[] indices) : IReadOnlyList<int>
+    {
+        public int IndexerAccesses { get; private set; }
+        public int Enumerations { get; private set; }
+        public int Count => indices.Length;
+
+        public int this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return indices[index];
+            }
+        }
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            Enumerations++;
+            return ((IEnumerable<int>)indices).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private sealed class CancellingIndexList(int[] indices, int cancelAt, CancellationTokenSource cancellation) : IReadOnlyList<int>

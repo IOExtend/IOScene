@@ -97,10 +97,10 @@ public static partial class SceneClash
                             referencedIndices[geometry.Id] = distinct = DistinctIndices(geometry, ref marks, cancellationToken);
                         if (distinct is null)
                         {
-                            for (int i = 0; i < geometry.Vertices.Count; i++)
+                            foreach (var vertex in geometry.Vertices)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
-                                bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[i], transform));
+                                bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
                             }
                         }
                         else
@@ -115,10 +115,10 @@ public static partial class SceneClash
                 }
                 else
                 {
-                    for (int i = 0; i < geometry.Vertices.Count; i++)
+                    foreach (var vertex in geometry.Vertices)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[i], transform));
+                        bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
                     }
                 }
                 if (bounds.IsEmpty) continue;
@@ -298,12 +298,11 @@ public static partial class SceneClash
         CancellationToken cancellationToken)
     {
         var table = PrepareMarks(geometry.Vertices.Count, ref marks);
-        var indices = geometry.Indices;
         var bounds = BoundingBox3d.Empty;
-        for (int i = 0; i < indices.Count; i++)
+        int position = 0;
+        foreach (int index in geometry.Indices)
         {
-            if ((i & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-            int index = indices[i];
+            if ((position++ & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
             ulong bit = 1UL << (index & 63);
             if ((table[index >> 6] & bit) != 0) continue;
             table[index >> 6] |= bit;
@@ -315,13 +314,12 @@ public static partial class SceneClash
     private static int MarkReferencedVertices(SceneGeometry geometry, ref ulong[]? marks, CancellationToken cancellationToken)
     {
         var table = PrepareMarks(geometry.Vertices.Count, ref marks);
-        var indices = geometry.Indices;
         int seen = 0;
-        for (int i = 0; i < indices.Count; i++)
+        int position = 0;
+        foreach (int index in geometry.Indices)
         {
             // Check the token at bounded intervals even when the index repeats.
-            if ((i & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
-            int index = indices[i];
+            if ((position++ & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
             ulong bit = 1UL << (index & 63);
             if ((table[index >> 6] & bit) != 0) continue;
             table[index >> 6] |= bit;
