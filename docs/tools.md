@@ -119,7 +119,8 @@ gap. Surface contacts report zero using the same tolerance.
 of the two contacting mesh bounds, as in NwcIO. It reports negative depth in metres, skips positive depths
 below the requested minimum, and keeps zero-depth contacts. `SceneClash.FindBoundingBoxOverlaps` uses the same
 overlap metric and reports the centre of overlapping instance boxes without checking their surfaces. A box
-overlap can include empty space. These two queries approximate depth using bounds.
+overlap can include empty space. These two queries approximate depth using bounds of referenced vertices
+(only vertices selected by indices for indexed geometry).
 
 `SceneClash.FindDuplicates` compares placed vertices and effective index order within a tolerance in metres, including
 triangle winding reversal for mirrored placements. Lines and points retain their authored index order.

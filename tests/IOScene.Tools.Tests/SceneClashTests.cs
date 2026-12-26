@@ -1,3 +1,4 @@
+using System.Collections;
 using IOCoord;
 
 namespace IOScene.Tools.Tests;
@@ -112,6 +113,230 @@ public class SceneClashTests
         Assert.Equal(-0.5, clash.Distance);
         Assert.Empty(SceneClash.FindHardClashes(scene, [first.Id], [second.Id], 0.51).Clashes);
         Assert.Equal(-0.5, Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [first.Id], [second.Id]).Clashes).Distance);
+    }
+
+    [Fact]
+    public void HardClashes_IgnoreUnusedVerticesWhenEstimatingContactDepth()
+    {
+        var scene = new SceneDocument();
+        var first = AddBox(scene, "Wall", Vector3d.Zero, 2);
+        var second = AddBox(scene, "Column", new(1.5, 0.25, 0.25), 2);
+        var geometry = scene.Geometries[0];
+        geometry.Vertices = [.. geometry.Vertices, new(100, 100, 100)];
+
+        Assert.Equal(-0.5, Assert.Single(SceneClash.FindHardClashes(scene, [first.Id], [second.Id]).Clashes).Distance);
+        Assert.Empty(SceneClash.FindHardClashes(scene, [first.Id], [second.Id], 0.51).Clashes);
+        Assert.Equal(-0.5, Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [first.Id], [second.Id]).Clashes).Distance);
+    }
+
+    [Theory]
+    [InlineData(SceneTopology.Points)]
+    [InlineData(SceneTopology.Lines)]
+    [InlineData(SceneTopology.Triangles)]
+    public void BoundingBoxOverlaps_IgnoreUnreferencedPositions(SceneTopology topology)
+    {
+        var scene = new SceneDocument();
+        var element = scene.AddMesh("Indexed", [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(100, 100, 100)],
+            topology == SceneTopology.Points ? [0] : topology == SceneTopology.Lines ? [0, 1] : [0, 1, 2]);
+        scene.Geometries[0].Topology = topology;
+        scene.Instances[0].Transform = Transform3d.Translate(new(10, 0, 0));
+        var near = AddBox(scene, "Near", new(9.5, -0.5, -0.5), 1);
+        var far = AddBox(scene, "Far", new(50, 50, 50), 1);
+
+        var overlap = Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [near.Id, far.Id]).Clashes);
+        Assert.Equal(near.Id, overlap.Element2Id);
+    }
+
+    [Fact]
+    public void BoundingBoxOverlaps_IgnoreUnreferencedPositionsOfAGeometryPlacedTwice()
+    {
+        var scene = new SceneDocument();
+        Vector3d[] vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(100, 100, 100)];
+        var first = scene.AddMesh("First", vertices, [0, 1, 2]);
+        var second = scene.AddMesh("Second", vertices, [0, 1, 2]);
+        scene.Instances[1].GeometryId = scene.Instances[0].GeometryId;
+        scene.Instances[1].Transform = Transform3d.Translate(new(1000, 0, 0));
+        var nearFirst = AddBox(scene, "Near first", new(-0.5, -0.5, -0.5), 1);
+        var nearSecond = AddBox(scene, "Near second", new(999.5, -0.5, -0.5), 1);
+        var farFirst = AddBox(scene, "Far first", new(50, 50, 50), 1);
+        var farSecond = AddBox(scene, "Far second", new(1050, 50, 50), 1);
+
+        var pairs = SceneClash.FindBoundingBoxOverlaps(scene, [first.Id, second.Id],
+            [nearFirst.Id, nearSecond.Id, farFirst.Id, farSecond.Id]).Clashes
+            .Select(clash => (clash.Element1Id, clash.Element2Id)).Order();
+        Assert.Equal([(first.Id, nearFirst.Id), (second.Id, nearSecond.Id)], pairs);
+    }
+
+    [Fact]
+    public void BoundingBoxOverlaps_UseDistinctReferencedVerticesInPlacedCoordinates()
+    {
+        var scene = new SceneDocument();
+        var element = scene.AddMesh("Indexed",
+            [new(0, 0, 0), new(2, 0, 0), new(0, 2, 0), new(0, 0, 0), new(2, 0, 0), new(0, 2, 0), new(100, 100, 100)],
+            [0, 1, 2, 3, 4, 5]);
+        double diagonal = Math.Sqrt(0.5);
+        scene.Instances[0].Transform = new Transform3d(
+            new(diagonal, diagonal, 0), new(-diagonal, diagonal, 0), Vector3d.UnitZ, Vector3d.Zero);
+        // The rotated triangle spans x in [-sqrt(2), sqrt(2)] and y in [0, sqrt(2)], while its
+        // transformed local box would reach y = 2 sqrt(2). The unreferenced corner is at 100.
+        var near = AddBox(scene, "Near", new(-1.4, 0.2, -0.1), 0.5);
+        var clear = AddBox(scene, "Clear", new(0, 1.6, 0), 0.5);
+
+        var overlap = Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [near.Id, clear.Id]).Clashes);
+        Assert.Equal(near.Id, overlap.Element2Id);
+    }
+
+    [Fact]
+    public void BoundingBoxOverlaps_ObserveCancellationWhileScanningRepeatedIndices()
+    {
+        var scene = new SceneDocument();
+        var element = scene.AddMesh("Indexed", [new(0, 0, 0), new(2, 0, 0), new(0, 2, 0)], [0, 1, 2]);
+        var other = AddBox(scene, "Other", new(0.5, 0.5, 0), 1);
+        const int count = 99_999;
+        var repeated = new int[count];
+        for (int i = 0; i < count; i += 3)
+        {
+            repeated[i] = 0;
+            repeated[i + 1] = 1;
+            repeated[i + 2] = 2;
+        }
+        using var cancellation = new CancellationTokenSource();
+        var indices = new CancellingIndexList(repeated, count + 2048, cancellation);
+        scene.Geometries[0].Indices = indices;
+
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [other.Id], cancellationToken: cancellation.Token));
+        Assert.InRange(indices.AccessCount, count + 2048, count + 2048 + 1024);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(false, 2)]
+    [InlineData(true, 1)]
+    [InlineData(true, 2)]
+    public void BoundingBoxOverlaps_EnumerateWholeVertexTablesSequentially(bool indexed, int placements)
+    {
+        var scene = new SceneDocument();
+        var vertices = new CountingVertexList(
+        [
+            new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0),
+            new(0, 0, 1), new(1, 0, 1), new(0, 1, 1), new(1, 1, 1),
+        ]);
+        int[] indices = indexed ? [0, 1, 2, 3, 4, 5, 6, 7] : [];
+        var element = scene.AddMesh("Points", vertices, indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        for (int placement = 1; placement < placements; placement++)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5 * placement)),
+            });
+        }
+        var other = AddBox(scene, "Box", new(-0.5, -0.5, -0.5), 1);
+
+        Assert.NotEmpty(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [other.Id]).Clashes);
+        Assert.Equal(0, vertices.IndexerAccesses);
+        Assert.True(vertices.Enumerations > 0);
+    }
+
+    // Three of eight positions are stored as the referenced list, six of eight as the omitted one.
+    [Theory]
+    [InlineData(new[] { 1, 4, 6 }, 1)]
+    [InlineData(new[] { 1, 4, 6 }, 2)]
+    [InlineData(new[] { 0, 1, 3, 4, 6, 7 }, 1)]
+    [InlineData(new[] { 0, 1, 3, 4, 6, 7 }, 2)]
+    public void BoundingBoxOverlaps_EnumeratePartlyReferencedVertexTablesSequentially(int[] indices, int placements)
+    {
+        var scene = new SceneDocument();
+        var vertices = new CountingVertexList(Enumerable.Range(0, 8)
+            .Select(i => indices.Contains(i) ? new Vector3d(i, 0, 0) : new Vector3d(100, 100, 100)).ToArray());
+        var element = scene.AddMesh("Points", vertices, indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        for (int placement = 1; placement < placements; placement++)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5.0 * placement)),
+            });
+        }
+        var first = AddBox(scene, "First", new(indices[0] - 0.5, -0.5, -0.5), 0.75);
+        var last = AddBox(scene, "Last", new(indices[^1] - 0.25, -0.5, -0.5), 0.75);
+        var unused = AddBox(scene, "Unused", new(99.5, 99.5, 99.5), 1);
+
+        var clashes = SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [first.Id, last.Id, unused.Id]).Clashes;
+
+        Assert.Equal([first.Id, last.Id], clashes.Select(clash => clash.Element2Id));
+        Assert.Equal(0, vertices.IndexerAccesses);
+    }
+
+    [Theory]
+    [InlineData(new[] { 0, 1, 2, 3, 4, 5, 6, 7 }, 1)]
+    [InlineData(new[] { 1, 4, 6 }, 2)]
+    public void BoundingBoxOverlaps_EnumerateDerivedVertexListsSequentially(int[] indices, int placements)
+    {
+        var scene = new SceneDocument();
+        var vertices = new DerivedVertexList(Enumerable.Range(0, 8).Select(i => new Vector3d(i, 0, 0)));
+        var element = scene.AddMesh("Points", vertices, indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        if (placements == 2)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5)),
+            });
+        }
+        var box = AddBox(scene, "Box", new(3, -0.5, placements == 2 ? 4.5 : -0.5), 1);
+
+        Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [box.Id]).Clashes);
+        Assert.Equal(0, vertices.IndexerAccesses);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void BoundingBoxOverlaps_ScanIndexListsSequentially(int placements)
+    {
+        var scene = new SceneDocument();
+        var indices = new CountingIndexList([0, 1, 2, 3, 4, 5]);
+        var element = scene.AddMesh("Points",
+        [
+            new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(1, 1, 0), new(0, 0, 1), new(1, 0, 1),
+        ], indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        for (int placement = 1; placement < placements; placement++)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5 * placement)),
+            });
+        }
+        var other = AddBox(scene, "Box", new(-0.5, -0.5, -0.5), 1);
+
+        Assert.NotEmpty(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [other.Id]).Clashes);
+        Assert.Equal(0, indices.IndexerAccesses);
+        Assert.True(indices.Enumerations > 0);
+    }
+
+    [Theory]
+    [InlineData(1, 64 * 1024)]
+    [InlineData(2, 128 * 1024)]
+    public void BoundingBoxOverlaps_BoundAllocationsForSharedVertexSelections(int step, int extraBytes)
+    {
+        var full = CreateGridScene(1, omitLastVertex: false);
+        var partial = CreateGridScene(step, omitLastVertex: true);
+        var fullBytes = MeasureOverlapAllocation(full);
+        var partialBytes = MeasureOverlapAllocation(partial);
+
+        Assert.True(partialBytes <= fullBytes + extraBytes,
+            $"A partial selection allocated {partialBytes} bytes per query against {fullBytes} bytes for a full selection.");
     }
 
     [Fact]
@@ -256,6 +481,134 @@ public class SceneClashTests
         var open = scene.AddMesh("Open", [new(1, 1, 1), new(2, 1, 1), new(1, 2, 1)], []);
 
         Assert.Throws<InvalidDataException>(() => SceneClash.FindSolidContainments(scene, [open.Id], [outer.Id]));
+    }
+
+    private static SceneDocument CreateGridScene(int step, bool omitLastVertex)
+    {
+        var scene = new SceneDocument();
+        AddBox(scene, "Box", new(-1, -1, -1), 12);
+        var secondPlacements = new List<SceneInstance>();
+        for (int grid = 0; grid < 40; grid++)
+        {
+            var vertices = new Vector3d[101 * 101];
+            Array.Fill(vertices, new Vector3d(100, 100, 100));
+            int start = grid % step;
+            int count = vertices.Length - (omitLastVertex && step == 1 ? 1 : 0);
+            var indices = new int[(count - start + step - 1) / step];
+            for (int i = 0; i < indices.Length; i++)
+            {
+                int index = start + i * step;
+                indices[i] = index;
+                vertices[index] = new(index % 101 * 0.1, index / 101 * 0.1, 0);
+            }
+            var element = scene.AddMesh($"Grid {grid}", vertices, indices);
+            scene.Geometries[^1].Topology = SceneTopology.Points;
+            scene.Instances[^1].Transform = Transform3d.Translate(new(0, 0, 20));
+            secondPlacements.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[^1].Id,
+            });
+        }
+        // Keep all the cached selections live before using them for the overlapping placements.
+        scene.Instances.AddRange(secondPlacements);
+        return scene;
+    }
+
+    private static long MeasureOverlapAllocation(SceneDocument scene)
+    {
+        long[] grids = scene.Elements.Where(element => element.Name.StartsWith("Grid ", StringComparison.Ordinal))
+            .Select(element => element.Id).ToArray();
+        long box = scene.Elements.Single(element => element.Name == "Box").Id;
+        SceneClash.FindBoundingBoxOverlaps(scene, grids, [box]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var overlaps = SceneClash.FindBoundingBoxOverlaps(scene, grids, [box]).Clashes;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(grids.Select(id => (long?)id), overlaps.Select(overlap => overlap.Element2Id));
+        Assert.All(overlaps, overlap => Assert.Equal(new Vector3d(5, 5, 0), overlap.Point));
+        return allocated;
+    }
+
+    private sealed class CountingVertexList(Vector3d[] vertices) : IReadOnlyList<Vector3d>
+    {
+        public int IndexerAccesses { get; private set; }
+        public int Enumerations { get; private set; }
+        public int Count => vertices.Length;
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return vertices[index];
+            }
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            Enumerations++;
+            return ((IEnumerable<Vector3d>)vertices).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class DerivedVertexList(IEnumerable<Vector3d> vertices) : List<Vector3d>(vertices), IReadOnlyList<Vector3d>
+    {
+        public int IndexerAccesses { get; private set; }
+
+        Vector3d IReadOnlyList<Vector3d>.this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return this[index];
+            }
+        }
+    }
+
+    private sealed class CountingIndexList(int[] indices) : IReadOnlyList<int>
+    {
+        public int IndexerAccesses { get; private set; }
+        public int Enumerations { get; private set; }
+        public int Count => indices.Length;
+
+        public int this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return indices[index];
+            }
+        }
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            Enumerations++;
+            return ((IEnumerable<int>)indices).GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class CancellingIndexList(int[] indices, int cancelAt, CancellationTokenSource cancellation) : IReadOnlyList<int>
+    {
+        public int AccessCount { get; private set; }
+        public int Count => indices.Length;
+        public int this[int index] => Read(indices[index]);
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            for (int i = 0; i < indices.Length; i++) yield return Read(indices[i]);
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private int Read(int index)
+        {
+            if (++AccessCount == cancelAt) cancellation.Cancel();
+            return index;
+        }
     }
 
     private static SceneElement AddBox(SceneDocument scene, string name, Vector3d position, double side)

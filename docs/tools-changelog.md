@@ -27,6 +27,7 @@
 - Avoid false geometry changes in revision comparisons when one scene uses implicit indices and the other
   uses the same explicit sequential indices.
 - Preserve embedded GLB base-color textures that use a non-default UV set, including optional texture transforms.
+- Ignore unreferenced vertex positions when computing clash box overlaps and estimating contact depth.
 
 ## [0.1.0-preview.3]
 
