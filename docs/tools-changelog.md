@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Start a new default-named OBJ element on an unnamed object or group declaration instead of merging its geometry into the previous element.
 - Reject unreadable OBJ vertex positions instead of shifting later position indices, and retain empty normal records as unusable normal slots.
 - GLB import evaluates constant untextured MASK opacity against alphaCutoff before quantization; textured masks retain their existing blend approximation.
 - GLB import accepts integral decimal and exponent notation for scene, node, attribute accessor and material references,
