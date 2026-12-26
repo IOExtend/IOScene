@@ -44,7 +44,7 @@ public static partial class SceneClash
         var solids = query == Query.Containment ? new List<ClosedSolid>() : null;
         // Distinct referenced vertex indices are collected once per geometry and query.
         // A null selection marks a geometry whose vertices are all referenced.
-        var referencedIndices = query == Query.Duplicate ? null : new Dictionary<int, int[]?>();
+        var referencedIndices = query is Query.Overlap or Query.Hard ? new Dictionary<int, int[]?>() : null;
         var geometryUses = new Dictionary<int, int>();
         if (referencedIndices is not null)
         {
@@ -53,7 +53,7 @@ public static partial class SceneClash
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!left.Contains(instance.ElementId) && !right.Contains(instance.ElementId)) continue;
                 var geometry = geometries[instance.GeometryId];
-                if (query is not (Query.Overlap or Query.Duplicate) && geometry.Topology != SceneTopology.Triangles) continue;
+                if (geometry.Indices.Count == 0 || query == Query.Hard && geometry.Topology != SceneTopology.Triangles) continue;
                 geometryUses[geometry.Id] = geometryUses.GetValueOrDefault(geometry.Id) + 1;
             }
         }

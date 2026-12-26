@@ -148,6 +148,26 @@ public class SceneClashTests
     }
 
     [Fact]
+    public void BoundingBoxOverlaps_IgnoreUnreferencedPositionsOfAGeometryPlacedTwice()
+    {
+        var scene = new SceneDocument();
+        Vector3d[] vertices = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(100, 100, 100)];
+        var first = scene.AddMesh("First", vertices, [0, 1, 2]);
+        var second = scene.AddMesh("Second", vertices, [0, 1, 2]);
+        scene.Instances[1].GeometryId = scene.Instances[0].GeometryId;
+        scene.Instances[1].Transform = Transform3d.Translate(new(1000, 0, 0));
+        var nearFirst = AddBox(scene, "Near first", new(-0.5, -0.5, -0.5), 1);
+        var nearSecond = AddBox(scene, "Near second", new(999.5, -0.5, -0.5), 1);
+        var farFirst = AddBox(scene, "Far first", new(50, 50, 50), 1);
+        var farSecond = AddBox(scene, "Far second", new(1050, 50, 50), 1);
+
+        var pairs = SceneClash.FindBoundingBoxOverlaps(scene, [first.Id, second.Id],
+            [nearFirst.Id, nearSecond.Id, farFirst.Id, farSecond.Id]).Clashes
+            .Select(clash => (clash.Element1Id, clash.Element2Id)).Order();
+        Assert.Equal([(first.Id, nearFirst.Id), (second.Id, nearSecond.Id)], pairs);
+    }
+
+    [Fact]
     public void BoundingBoxOverlaps_UseDistinctReferencedVerticesInPlacedCoordinates()
     {
         var scene = new SceneDocument();
