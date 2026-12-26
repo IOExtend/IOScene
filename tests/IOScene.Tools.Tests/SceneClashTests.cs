@@ -212,6 +212,7 @@ public class SceneClashTests
     [Theory]
     [InlineData(false, 1)]
     [InlineData(false, 2)]
+    [InlineData(true, 1)]
     [InlineData(true, 2)]
     public void BoundingBoxOverlaps_EnumerateWholeVertexTablesSequentially(bool indexed, int placements)
     {
@@ -238,6 +239,38 @@ public class SceneClashTests
         Assert.NotEmpty(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [other.Id]).Clashes);
         Assert.Equal(0, vertices.IndexerAccesses);
         Assert.True(vertices.Enumerations > 0);
+    }
+
+    // Three of eight positions are stored as the referenced list, six of eight as the omitted one.
+    [Theory]
+    [InlineData(new[] { 1, 4, 6 }, 1)]
+    [InlineData(new[] { 1, 4, 6 }, 2)]
+    [InlineData(new[] { 0, 1, 3, 4, 6, 7 }, 1)]
+    [InlineData(new[] { 0, 1, 3, 4, 6, 7 }, 2)]
+    public void BoundingBoxOverlaps_EnumeratePartlyReferencedVertexTablesSequentially(int[] indices, int placements)
+    {
+        var scene = new SceneDocument();
+        var vertices = new CountingVertexList(Enumerable.Range(0, 8)
+            .Select(i => indices.Contains(i) ? new Vector3d(i, 0, 0) : new Vector3d(100, 100, 100)).ToArray());
+        var element = scene.AddMesh("Points", vertices, indices);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        for (int placement = 1; placement < placements; placement++)
+        {
+            scene.Instances.Add(new SceneInstance
+            {
+                ElementId = element.Id,
+                GeometryId = scene.Geometries[0].Id,
+                Transform = Transform3d.Translate(new(0, 0, 5.0 * placement)),
+            });
+        }
+        var first = AddBox(scene, "First", new(indices[0] - 0.5, -0.5, -0.5), 0.75);
+        var last = AddBox(scene, "Last", new(indices[^1] - 0.25, -0.5, -0.5), 0.75);
+        var unused = AddBox(scene, "Unused", new(99.5, 99.5, 99.5), 1);
+
+        var clashes = SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [first.Id, last.Id, unused.Id]).Clashes;
+
+        Assert.Equal([first.Id, last.Id], clashes.Select(clash => clash.Element2Id));
+        Assert.Equal(0, vertices.IndexerAccesses);
     }
 
     [Theory]

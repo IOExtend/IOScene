@@ -303,7 +303,7 @@ public static partial class SceneClash
             }
             return bounds;
         }
-        if (!selected.Excluded)
+        if (!selected.Excluded && HasDirectLookup(geometry.Vertices))
         {
             foreach (int index in selected.Indices)
             {
@@ -312,24 +312,41 @@ public static partial class SceneClash
             }
             return bounds;
         }
+        // The stored indices are ascending, so one pass over the table can follow them.
         int next = 0;
         int position = 0;
         foreach (var vertex in geometry.Vertices)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (next < selected.Indices.Length && selected.Indices[next] == position) next++;
-            else bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
+            bool listed = next < selected.Indices.Length && selected.Indices[next] == position;
+            if (listed) next++;
+            if (listed != selected.Excluded) bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
             position++;
         }
         return bounds;
     }
 
+    // Other list implementations may walk to the position on every lookup.
+    private static bool HasDirectLookup(IReadOnlyList<Vector3d> vertices) => vertices is Vector3d[] or List<Vector3d>;
+
     private static BoundingBox3d ReferencedBounds(SceneGeometry geometry, Transform3d transform, ref ulong[]? marks,
         CancellationToken cancellationToken)
     {
-        var table = PrepareMarks(geometry.Vertices.Count, ref marks);
         var bounds = BoundingBox3d.Empty;
         int position = 0;
+        if (!HasDirectLookup(geometry.Vertices))
+        {
+            MarkReferencedVertices(geometry, ref marks, cancellationToken);
+            foreach (var vertex in geometry.Vertices)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if ((marks![position >> 6] & (1UL << (position & 63))) != 0)
+                    bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
+                position++;
+            }
+            return bounds;
+        }
+        var table = PrepareMarks(geometry.Vertices.Count, ref marks);
         foreach (int index in geometry.Indices)
         {
             if ((position++ & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
