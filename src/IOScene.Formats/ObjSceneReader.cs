@@ -52,7 +52,7 @@ public static class ObjSceneReader
             var span = line.AsSpan().Trim();
             if (span.IsEmpty || span[0] == '#') continue;
 
-            if (IsGeometryRecord(span, 'v'))
+            if (IsGeometryRecord(span, 'v') || WithoutComment(span).TrimEnd().SequenceEqual("v"))
             {
                 var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length >= 4 &&
@@ -64,8 +64,14 @@ public static class ObjSceneReader
                         throw new InvalidDataException("An OBJ vertex coordinate is outside the finite range.");
                     vertices.Add(new Vector3d(x, y, z));
                 }
+                else
+                {
+                    // Skipping a position would silently renumber every later position reference.
+                    throw new InvalidDataException("An OBJ vertex record does not contain three readable coordinates.");
+                }
             }
-            else if (span.StartsWith("vn", StringComparison.Ordinal) && IsGeometryRecord(span[1..], 'n'))
+            else if (span.StartsWith("vn", StringComparison.Ordinal) &&
+                (IsGeometryRecord(span[1..], 'n') || WithoutComment(span).TrimEnd().SequenceEqual("vn")))
             {
                 var parts = ReadContinuedRecord(reader, line, ignoreUnfinished: true).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
                 // Keep the index even if the normal is unusable; subsequent vn records retain their indices.
