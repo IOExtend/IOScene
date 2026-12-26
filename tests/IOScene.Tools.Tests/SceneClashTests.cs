@@ -325,16 +325,18 @@ public class SceneClashTests
         Assert.True(indices.Enumerations > 0);
     }
 
-    [Fact]
-    public void BoundingBoxOverlaps_DoNotCopyNearlyFullVertexSelections()
+    [Theory]
+    [InlineData(1, 64 * 1024)]
+    [InlineData(2, 128 * 1024)]
+    public void BoundingBoxOverlaps_BoundAllocationsForSharedVertexSelections(int step, int extraBytes)
     {
-        var full = CreateGridScene(omittedVertex: false);
-        var nearlyFull = CreateGridScene(omittedVertex: true);
+        var full = CreateGridScene(1, omitLastVertex: false);
+        var partial = CreateGridScene(step, omitLastVertex: true);
         var fullBytes = MeasureOverlapAllocation(full);
-        var nearlyFullBytes = MeasureOverlapAllocation(nearlyFull);
+        var partialBytes = MeasureOverlapAllocation(partial);
 
-        Assert.True(nearlyFullBytes <= fullBytes + 64 * 1024,
-            $"A nearly full selection allocated {nearlyFullBytes} bytes per query against {fullBytes} bytes for a full selection.");
+        Assert.True(partialBytes <= fullBytes + extraBytes,
+            $"A partial selection allocated {partialBytes} bytes per query against {fullBytes} bytes for a full selection.");
     }
 
     [Fact]
@@ -481,28 +483,35 @@ public class SceneClashTests
         Assert.Throws<InvalidDataException>(() => SceneClash.FindSolidContainments(scene, [open.Id], [outer.Id]));
     }
 
-    private static SceneDocument CreateGridScene(bool omittedVertex)
+    private static SceneDocument CreateGridScene(int step, bool omitLastVertex)
     {
         var scene = new SceneDocument();
         AddBox(scene, "Box", new(-1, -1, -1), 12);
+        var secondPlacements = new List<SceneInstance>();
         for (int grid = 0; grid < 40; grid++)
         {
             var vertices = new Vector3d[101 * 101];
-            for (int y = 0; y < 101; y++)
+            Array.Fill(vertices, new Vector3d(100, 100, 100));
+            int start = grid % step;
+            int count = vertices.Length - (omitLastVertex && step == 1 ? 1 : 0);
+            var indices = new int[(count - start + step - 1) / step];
+            for (int i = 0; i < indices.Length; i++)
             {
-                for (int x = 0; x < 101; x++) vertices[y * 101 + x] = new(x * 0.1, y * 0.1, 0);
+                int index = start + i * step;
+                indices[i] = index;
+                vertices[index] = new(index % 101 * 0.1, index / 101 * 0.1, 0);
             }
-            var indices = new int[vertices.Length - (omittedVertex ? 1 : 0)];
-            for (int i = 0; i < indices.Length; i++) indices[i] = i;
             var element = scene.AddMesh($"Grid {grid}", vertices, indices);
             scene.Geometries[^1].Topology = SceneTopology.Points;
-            scene.Instances.Add(new SceneInstance
+            scene.Instances[^1].Transform = Transform3d.Translate(new(0, 0, 20));
+            secondPlacements.Add(new SceneInstance
             {
                 ElementId = element.Id,
                 GeometryId = scene.Geometries[^1].Id,
-                Transform = Transform3d.Translate(new(0, 0, 0)),
             });
         }
+        // Keep all the cached selections live before using them for the overlapping placements.
+        scene.Instances.AddRange(secondPlacements);
         return scene;
     }
 
@@ -513,8 +522,11 @@ public class SceneClashTests
         long box = scene.Elements.Single(element => element.Name == "Box").Id;
         SceneClash.FindBoundingBoxOverlaps(scene, grids, [box]);
         long before = GC.GetAllocatedBytesForCurrentThread();
-        SceneClash.FindBoundingBoxOverlaps(scene, grids, [box]);
-        return GC.GetAllocatedBytesForCurrentThread() - before;
+        var overlaps = SceneClash.FindBoundingBoxOverlaps(scene, grids, [box]).Clashes;
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(grids.Select(id => (long?)id), overlaps.Select(overlap => overlap.Element2Id));
+        Assert.All(overlaps, overlap => Assert.Equal(new Vector3d(5, 5, 0), overlap.Point));
+        return allocated;
     }
 
     private sealed class CountingVertexList(Vector3d[] vertices) : IReadOnlyList<Vector3d>
