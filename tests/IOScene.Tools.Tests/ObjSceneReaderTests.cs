@@ -473,6 +473,71 @@ public class ObjSceneReaderTests
         Assert.Equal([0, 1], geometry.Indices);
     }
 
+    [Theory]
+    [InlineData("v")]
+    [InlineData("v # missing coordinate record")]
+    [InlineData("v 1 2")]
+    [InlineData("v 1 typo 3")]
+    [InlineData("v 1 \\\n2")]
+    public void Load_DoesNotShiftPositionIndicesWhenVertexCannotBeRead(string vertex)
+    {
+        string obj = $$"""
+            v 0 0 0
+            {{vertex}}
+            v 0 1 0
+            v 0 0 1
+            f 1 2 3
+            l 2 3
+            p 2
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var error = Assert.Throws<InvalidDataException>(() => ObjSceneReader.Load(stream));
+        Assert.Contains("OBJ vertex", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("vn")]
+    [InlineData("vn # missing normal")]
+    [InlineData("vn 0 1")]
+    [InlineData("vn 0 typo 1")]
+    public void Load_UnusableNormalRecordsKeepTheirOrdinal(string normal)
+    {
+        string obj = $$"""
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            vn 0 0 1
+            {{normal}}
+            vn 0 1 0
+            vn 1 0 0
+            vt 0 0
+            vt 1 0
+            vt 0 1
+            g First
+            f 1/1/1 2/2/1 3/3/1
+            g Missing
+            f 1/1/2 2/2/2 3/3/2
+            g After
+            f 1/1/3 2/2/3 3/3/3
+            g Relative
+            f 1/1/-2 2/2/-2 3/3/-2
+            """;
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var scene = ObjSceneReader.Load(stream);
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal(4, scene.Geometries.Count);
+        Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ], scene.Geometries[0].Normals);
+        Assert.Null(scene.Geometries[1].Normals);
+        Assert.Equal([Vector3d.UnitY, Vector3d.UnitY, Vector3d.UnitY], scene.Geometries[2].Normals);
+        Assert.Equal(scene.Geometries[2].Normals, scene.Geometries[3].Normals);
+        Assert.All(scene.Geometries, mesh =>
+        {
+            Assert.Equal([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], mesh.Vertices);
+            Assert.Equal([new Vector2d(0, 0), new Vector2d(1, 0), new Vector2d(0, 1)], mesh.UVs);
+        });
+    }
+
     [Fact]
     public void Load_RejectsAnUnfinishedPrimitiveContinuation()
     {
