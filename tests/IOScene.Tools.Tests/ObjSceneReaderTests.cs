@@ -35,6 +35,44 @@ public class ObjSceneReaderTests
         Assert.Equal([Vector3d.Zero, Vector3d.UnitX], scene.Geometries[2].Vertices);
     }
 
+    [Theory]
+    [InlineData("g")]
+    [InlineData("g   ")]
+    [InlineData("g\t")]
+    [InlineData("o")]
+    [InlineData("o   ")]
+    public void Load_UnnamedObjectOrGroupStartsASeparateElement(string declaration)
+    {
+        string obj = $$"""
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            v 10 0 0
+            v 11 0 0
+            v 10 1 0
+            g Named
+            f 1 2 3
+            {{declaration}}
+            f -3 -2 -1
+            l -3 -2
+            p -1
+            g Next
+            p 1
+            """;
+
+        var scene = ObjSceneReader.Load(new MemoryStream(Encoding.UTF8.GetBytes(obj)));
+        Assert.Empty(scene.Validate());
+        Assert.Equal(["Named", "DefaultMesh", "Next"], scene.Elements.Select(e => e.Name));
+        var named = Assert.Single(scene.Instances, i => i.ElementId == scene.Elements[0].Id);
+        Assert.Equal([Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY],
+            Assert.Single(scene.Geometries, g => g.Id == named.GeometryId).Vertices);
+        var unnamed = scene.Instances.Where(i => i.ElementId == scene.Elements[1].Id)
+            .Select(i => scene.Geometries.Single(g => g.Id == i.GeometryId)).ToArray();
+        Assert.Equal([SceneTopology.Triangles, SceneTopology.Lines, SceneTopology.Points], unnamed.Select(g => g.Topology));
+        Assert.All(unnamed, g => Assert.All(g.Vertices, v => Assert.InRange(v.X, 10, 11)));
+        Assert.Single(scene.Instances, i => i.ElementId == scene.Elements[2].Id);
+    }
+
     [Fact]
     public void Load_ResolvesRelativeIndicesAndCompactsEachObjectsVertices()
     {
