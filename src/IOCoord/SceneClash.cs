@@ -89,12 +89,12 @@ public static partial class SceneClash
                     {
                         // A mesh placed once accumulates its bounds while references are marked,
                         // so its selection is never materialized or retained.
-                        bounds = ReferencedBounds(geometry, transform, ref marks);
+                        bounds = ReferencedBounds(geometry, transform, ref marks, cancellationToken);
                     }
                     else
                     {
                         if (!referencedIndices.TryGetValue(geometry.Id, out var distinct))
-                            referencedIndices[geometry.Id] = distinct = DistinctIndices(geometry, ref marks);
+                            referencedIndices[geometry.Id] = distinct = DistinctIndices(geometry, ref marks, cancellationToken);
                         if (distinct is null)
                         {
                             for (int i = 0; i < geometry.Vertices.Count; i++)
@@ -281,9 +281,9 @@ public static partial class SceneClash
     }
 
     // Returns null when every vertex is referenced; otherwise the distinct referenced indices.
-    private static int[]? DistinctIndices(SceneGeometry geometry, ref ulong[]? marks)
+    private static int[]? DistinctIndices(SceneGeometry geometry, ref ulong[]? marks, CancellationToken cancellationToken)
     {
-        int seen = MarkReferencedVertices(geometry, ref marks);
+        int seen = MarkReferencedVertices(geometry, ref marks, cancellationToken);
         if (seen == geometry.Vertices.Count) return null;
         var distinct = new int[seen];
         int next = 0;
@@ -294,13 +294,15 @@ public static partial class SceneClash
         return distinct;
     }
 
-    private static BoundingBox3d ReferencedBounds(SceneGeometry geometry, Transform3d transform, ref ulong[]? marks)
+    private static BoundingBox3d ReferencedBounds(SceneGeometry geometry, Transform3d transform, ref ulong[]? marks,
+        CancellationToken cancellationToken)
     {
         var table = PrepareMarks(geometry.Vertices.Count, ref marks);
         var indices = geometry.Indices;
         var bounds = BoundingBox3d.Empty;
         for (int i = 0; i < indices.Count; i++)
         {
+            if ((i & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
             int index = indices[i];
             ulong bit = 1UL << (index & 63);
             if ((table[index >> 6] & bit) != 0) continue;
@@ -310,13 +312,15 @@ public static partial class SceneClash
         return bounds;
     }
 
-    private static int MarkReferencedVertices(SceneGeometry geometry, ref ulong[]? marks)
+    private static int MarkReferencedVertices(SceneGeometry geometry, ref ulong[]? marks, CancellationToken cancellationToken)
     {
         var table = PrepareMarks(geometry.Vertices.Count, ref marks);
         var indices = geometry.Indices;
         int seen = 0;
         for (int i = 0; i < indices.Count; i++)
         {
+            // Check the token at bounded intervals even when the index repeats.
+            if ((i & 1023) == 0) cancellationToken.ThrowIfCancellationRequested();
             int index = indices[i];
             ulong bit = 1UL << (index & 63);
             if ((table[index >> 6] & bit) != 0) continue;

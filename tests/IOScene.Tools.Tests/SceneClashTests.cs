@@ -1,3 +1,4 @@
+using System.Collections;
 using IOCoord;
 
 namespace IOScene.Tools.Tests;
@@ -166,6 +167,29 @@ public class SceneClashTests
     }
 
     [Fact]
+    public void BoundingBoxOverlaps_ObserveCancellationWhileScanningRepeatedIndices()
+    {
+        var scene = new SceneDocument();
+        var element = scene.AddMesh("Indexed", [new(0, 0, 0), new(2, 0, 0), new(0, 2, 0)], [0, 1, 2]);
+        var other = AddBox(scene, "Other", new(0.5, 0.5, 0), 1);
+        const int count = 99_999;
+        var repeated = new int[count];
+        for (int i = 0; i < count; i += 3)
+        {
+            repeated[i] = 0;
+            repeated[i + 1] = 1;
+            repeated[i + 2] = 2;
+        }
+        using var cancellation = new CancellationTokenSource();
+        var indices = new CancellingIndexList(repeated, count + 2048, cancellation);
+        scene.Geometries[0].Indices = indices;
+
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [other.Id], cancellationToken: cancellation.Token));
+        Assert.InRange(indices.AccessCount, count + 2048, count + 2048 + 1024);
+    }
+
+    [Fact]
     public void HardClashes_RetainZeroDepthSurfaceContacts()
     {
         var scene = new SceneDocument();
@@ -307,6 +331,26 @@ public class SceneClashTests
         var open = scene.AddMesh("Open", [new(1, 1, 1), new(2, 1, 1), new(1, 2, 1)], []);
 
         Assert.Throws<InvalidDataException>(() => SceneClash.FindSolidContainments(scene, [open.Id], [outer.Id]));
+    }
+
+    private sealed class CancellingIndexList(int[] indices, int cancelAt, CancellationTokenSource cancellation) : IReadOnlyList<int>
+    {
+        public int AccessCount { get; private set; }
+        public int Count => indices.Length;
+        public int this[int index] => Read(indices[index]);
+
+        public IEnumerator<int> GetEnumerator()
+        {
+            for (int i = 0; i < indices.Length; i++) yield return Read(indices[i]);
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+
+        private int Read(int index)
+        {
+            if (++AccessCount == cancelAt) cancellation.Cancel();
+            return index;
+        }
     }
 
     private static SceneElement AddBox(SceneDocument scene, string name, Vector3d position, double side)
