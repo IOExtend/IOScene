@@ -115,6 +115,38 @@ public class SceneClashTests
     }
 
     [Fact]
+    public void HardClashes_IgnoreUnusedVerticesWhenEstimatingContactDepth()
+    {
+        var scene = new SceneDocument();
+        var first = AddBox(scene, "Wall", Vector3d.Zero, 2);
+        var second = AddBox(scene, "Column", new(1.5, 0.25, 0.25), 2);
+        var geometry = scene.Geometries[0];
+        geometry.Vertices = [.. geometry.Vertices, new(100, 100, 100)];
+
+        Assert.Equal(-0.5, Assert.Single(SceneClash.FindHardClashes(scene, [first.Id], [second.Id]).Clashes).Distance);
+        Assert.Empty(SceneClash.FindHardClashes(scene, [first.Id], [second.Id], 0.51).Clashes);
+        Assert.Equal(-0.5, Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [first.Id], [second.Id]).Clashes).Distance);
+    }
+
+    [Theory]
+    [InlineData(SceneTopology.Points)]
+    [InlineData(SceneTopology.Lines)]
+    [InlineData(SceneTopology.Triangles)]
+    public void BoundingBoxOverlaps_IgnoreUnreferencedPositions(SceneTopology topology)
+    {
+        var scene = new SceneDocument();
+        var element = scene.AddMesh("Indexed", [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(100, 100, 100)],
+            topology == SceneTopology.Points ? [0] : topology == SceneTopology.Lines ? [0, 1] : [0, 1, 2]);
+        scene.Geometries[0].Topology = topology;
+        scene.Instances[0].Transform = Transform3d.Translate(new(10, 0, 0));
+        var near = AddBox(scene, "Near", new(9.5, -0.5, -0.5), 1);
+        var far = AddBox(scene, "Far", new(50, 50, 50), 1);
+
+        var overlap = Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [near.Id, far.Id]).Clashes);
+        Assert.Equal(near.Id, overlap.Element2Id);
+    }
+
+    [Fact]
     public void HardClashes_RetainZeroDepthSurfaceContacts()
     {
         var scene = new SceneDocument();
