@@ -42,6 +42,8 @@ public static partial class SceneClash
         var rightPrimitives = new List<Primitive>();
         var meshBounds = query == Query.Hard ? new List<BoundingBox3d>() : null;
         var solids = query == Query.Containment ? new List<ClosedSolid>() : null;
+        // Distinct referenced vertex indices are collected once per geometry and query.
+        var referencedIndices = query == Query.Duplicate ? null : new Dictionary<int, int[]>();
         for (int placement = 0; placement < scene.Instances.Count; placement++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -65,15 +67,25 @@ public static partial class SceneClash
             {
                 var bounds = BoundingBox3d.Empty;
                 // Duplicate matching compares the complete authored vertex table. For a clash
-                // only the vertices referenced by placed primitives contribute to its bounds.
-                var boundsIndices = geometry.Indices;
-                bool indexedBounds = query != Query.Duplicate && boundsIndices.Count != 0;
-                int boundsCount = indexedBounds ? boundsIndices.Count : geometry.Vertices.Count;
-                for (int i = 0; i < boundsCount; i++)
+                // only the vertices referenced by placed primitives contribute to its bounds;
+                // collect their distinct indices once per geometry and place each vertex once per instance.
+                if (referencedIndices is not null && geometry.Indices.Count != 0)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var vertex = geometry.Vertices[indexedBounds ? boundsIndices[i] : i];
-                    bounds = bounds.Encapsulate(PlaceVertex(vertex, transform));
+                    if (!referencedIndices.TryGetValue(geometry.Id, out var distinct))
+                        referencedIndices[geometry.Id] = distinct = DistinctIndices(geometry);
+                    foreach (int index in distinct)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[index], transform));
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < geometry.Vertices.Count; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        bounds = bounds.Encapsulate(PlaceVertex(geometry.Vertices[i], transform));
+                    }
                 }
                 if (bounds.IsEmpty) continue;
                 if (meshBounds is null)
@@ -232,6 +244,19 @@ public static partial class SceneClash
             });
         }
         return test;
+    }
+
+    private static int[] DistinctIndices(SceneGeometry geometry)
+    {
+        var seen = new bool[geometry.Vertices.Count];
+        var distinct = new List<int>();
+        foreach (int index in geometry.Indices)
+        {
+            if (seen[index]) continue;
+            seen[index] = true;
+            distinct.Add(index);
+        }
+        return [.. distinct];
     }
 
     private static Vector3d PlaceVertex(Vector3d vertex, Transform3d transform)

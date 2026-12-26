@@ -147,6 +147,25 @@ public class SceneClashTests
     }
 
     [Fact]
+    public void BoundingBoxOverlaps_UseDistinctReferencedVerticesInPlacedCoordinates()
+    {
+        var scene = new SceneDocument();
+        var element = scene.AddMesh("Indexed",
+            [new(0, 0, 0), new(2, 0, 0), new(0, 2, 0), new(0, 0, 0), new(2, 0, 0), new(0, 2, 0), new(100, 100, 100)],
+            [0, 1, 2, 3, 4, 5]);
+        double diagonal = Math.Sqrt(0.5);
+        scene.Instances[0].Transform = new Transform3d(
+            new(diagonal, diagonal, 0), new(-diagonal, diagonal, 0), Vector3d.UnitZ, Vector3d.Zero);
+        // The rotated triangle spans x in [-sqrt(2), sqrt(2)] and y in [0, sqrt(2)], while its
+        // transformed local box would reach y = 2 sqrt(2). The unreferenced corner is at 100.
+        var near = AddBox(scene, "Near", new(-1.4, 0.2, -0.1), 0.5);
+        var clear = AddBox(scene, "Clear", new(0, 1.6, 0), 0.5);
+
+        var overlap = Assert.Single(SceneClash.FindBoundingBoxOverlaps(scene, [element.Id], [near.Id, clear.Id]).Clashes);
+        Assert.Equal(near.Id, overlap.Element2Id);
+    }
+
+    [Fact]
     public void HardClashes_RetainZeroDepthSurfaceContacts()
     {
         var scene = new SceneDocument();
