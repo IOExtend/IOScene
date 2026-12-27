@@ -466,9 +466,9 @@ public static class GlbSceneWriter
 
         private static bool Orthogonal(Vector3d a, Vector3d b)
         {
-            // An axis so short that its squared length underflows has never been checked for shear.
-            if (a.Length == 0 || b.Length == 0) return true;
-            return Math.Abs(Vector3d.Dot(Unit(a), Unit(b))) <= 1e-8;
+            // Keep the legacy input gate, including rounding when a squared length is subnormal.
+            double al = a.Length, bl = b.Length;
+            return al == 0 || bl == 0 || Math.Abs(Vector3d.Dot(a / al, b / bl)) <= 1e-8;
         }
 
         private static Vector3d NarrowedToZero(Vector3d v) =>
