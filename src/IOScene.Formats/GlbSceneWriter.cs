@@ -78,6 +78,8 @@ public static class GlbSceneWriter
         private readonly Dictionary<int, (int Index, bool MayHaveTransparency)> _textureEntries = new();
         private readonly Dictionary<(int GeometryId, int? Material), int> _meshIndices = new();
 
+        private const int UsesX = 1, UsesY = 2, UsesZ = 4;
+
         public JsonObject Build()
         {
             // This rotation maps Z up to Y up and keeps the coordinate system right-handed.
@@ -104,7 +106,8 @@ public static class GlbSceneWriter
                 if (geometry.Vertices.Count == 0) continue;
                 var mesh = GetMesh(geometry, instance);
                 var node = new JsonObject { ["mesh"] = mesh };
-                if (instance.Transform is { } transform && transform != Transform3d.Identity) node["matrix"] = Matrix(transform);
+                if (instance.Transform is { } transform && transform != Transform3d.Identity)
+                    node["matrix"] = Matrix(transform, _geometryBuffers[geometry.Id].MaxAbsPosition);
                 if (instance.Name is not null) node["name"] = instance.Name;
                 AddChild(_elementNodes[instance.ElementId], _nodes.Count);
                 _nodes.Add(node);
@@ -223,7 +226,10 @@ public static class GlbSceneWriter
                 // Exclude padding from the index view and align the next buffer view and BIN chunk.
                 while (binary.BaseStream.Position % 4 != 0) binary.Write((byte)0);
             }
-            return new(position, normal, indices);
+            // Use the bounds of the written positions, so instances do not have to scan shared geometry again.
+            var maxAbsPosition = new Vector3d(Math.Max(-bounds.Min.X, bounds.Max.X),
+                Math.Max(-bounds.Min.Y, bounds.Max.Y), Math.Max(-bounds.Min.Z, bounds.Max.Z));
+            return new(position, normal, indices, maxAbsPosition);
         }
 
         private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
@@ -379,17 +385,157 @@ public static class GlbSceneWriter
             binary.Write(Float(vector.Z));
         }
 
-        private static JsonArray Matrix(Transform3d transform)
+        private static JsonArray Matrix(Transform3d transform, Vector3d maxAbsPosition = default)
         {
             var (x, y, z, t) = transform;
+            // Check the supplied values before any correction so that a correction cannot change the outcome.
+            CheckFloatRange(x);
+            CheckFloatRange(y);
+            CheckFloatRange(z);
+            CheckFloatRange(t);
             if (!Orthogonal(x, y) || !Orthogonal(y, z) || !Orthogonal(z, x))
                 throw new InvalidDataException("GLB cannot store a sheared instance transform.");
-            return Numbers(Float(x.X), Float(x.Y), Float(x.Z), 0, Float(y.X), Float(y.Y), Float(y.Z), 0,
-                Float(z.X), Float(z.Y), Float(z.Z), 0, Float(t.X), Float(t.Y), Float(t.Z), 1);
+            // An axis whose components all narrow to zero as floats is written as a zero scale, as before.
+            x = NarrowedToZero(x);
+            y = NarrowedToZero(y);
+            z = NarrowedToZero(z);
+            // Remove tolerated shear, letting unused columns take the correction before moving vertices.
+            int usedAxes = (maxAbsPosition.X != 0 ? UsesX : 0)
+                         | (maxAbsPosition.Y != 0 ? UsesY : 0)
+                         | (maxAbsPosition.Z != 0 ? UsesZ : 0);
+            var (px, py, pz) = usedAxes switch
+            {
+                UsesY => OrthogonalizeInOrder(x, y, z, 1, 0, 2),
+                UsesZ => OrthogonalizeInOrder(x, y, z, 2, 0, 1),
+                UsesX | UsesZ => OrthogonalizeInOrder(x, y, z, 0, 2, 1),
+                UsesY | UsesZ => OrthogonalizeInOrder(x, y, z, 1, 2, 0),
+                _ => Orthogonalize(x, y, z),
+            };
+            // The correction can push an axis at the float limit past it; then correct the other axes instead.
+            if (!FitsFloat(px) || !FitsFloat(py) || !FitsFloat(pz))
+                (px, py, pz) = FitBasisToFloat(x, y, z, maxAbsPosition);
+            // Node matrices are JSON numbers, not binary FLOAT accessors.
+            // Keep the existing finite float range, but do not discard placement precision.
+            return Numbers(MatrixComponent(px.X), MatrixComponent(px.Y), MatrixComponent(px.Z), 0,
+                MatrixComponent(py.X), MatrixComponent(py.Y), MatrixComponent(py.Z), 0,
+                MatrixComponent(pz.X), MatrixComponent(pz.Y), MatrixComponent(pz.Z), 0,
+                MatrixComponent(t.X), MatrixComponent(t.Y), MatrixComponent(t.Z), 1);
         }
 
-        private static bool Orthogonal(Vector3d a, Vector3d b) =>
-            a.Length == 0 || b.Length == 0 || Math.Abs(Vector3d.Dot(a / a.Length, b / b.Length)) <= 1e-8;
+        // Gram-Schmidt: the first column stays fixed; the others lose components along earlier columns.
+        private static (Vector3d X, Vector3d Y, Vector3d Z) Orthogonalize(Vector3d x, Vector3d y, Vector3d z)
+        {
+            var ux = Unit(x);
+            y = Remove(y, ux);
+            var uy = Unit(y);
+            z = Remove(Remove(z, ux), uy);
+            return (x, y, z);
+        }
+
+        private static (Vector3d X, Vector3d Y, Vector3d Z) OrthogonalizeInOrder(
+            Vector3d x, Vector3d y, Vector3d z, int first, int second, int third)
+        {
+            Span<Vector3d> axes = stackalloc Vector3d[] { x, y, z };
+            (axes[first], axes[second], axes[third]) = Orthogonalize(axes[first], axes[second], axes[third]);
+            return (axes[0], axes[1], axes[2]);
+        }
+
+        private static (Vector3d X, Vector3d Y, Vector3d Z) FitBasisToFloat(
+            Vector3d x, Vector3d y, Vector3d z, Vector3d maxAbsPosition)
+        {
+            Vector3d[] axes = [x, y, z];
+            // Try anchoring the axis nearest the limit first, as smaller axes usually have room to move.
+            int[] order = [.. Enumerable.Range(0, 3).OrderByDescending(i => MaxComponent(axes[i]))];
+            var largestFirst = OrthogonalizeInOrder(x, y, z, order[0], order[1], order[2]);
+            if (FitsBasis(largestFirst)) return largestFirst;
+
+            // Restart from the original columns for each order before changing any scale to fit.
+            var best = largestFirst;
+            double bestError = double.PositiveInfinity;
+            for (int first = 0; first < 3; first++)
+            {
+                for (int second = 0; second < 3; second++)
+                {
+                    if (first == second || (first == order[0] && second == order[1])) continue;
+                    var basis = OrthogonalizeInOrder(x, y, z, first, second, 3 - first - second);
+                    if (!FitsBasis(basis)) continue;
+                    // Bound the displacement of any written vertex, not just the change to the basis.
+                    double error = MaxComponent(basis.X - x) * maxAbsPosition.X
+                                 + MaxComponent(basis.Y - y) * maxAbsPosition.Y
+                                 + MaxComponent(basis.Z - z) * maxAbsPosition.Z;
+                    if (error >= bestError) continue;
+                    best = basis;
+                    bestError = error;
+                }
+            }
+
+            return (FitToFloat(best.X), FitToFloat(best.Y), FitToFloat(best.Z));
+        }
+
+        private static bool FitsBasis((Vector3d X, Vector3d Y, Vector3d Z) basis) =>
+            FitsFloat(basis.X) && FitsFloat(basis.Y) && FitsFloat(basis.Z);
+
+        // With two axes at the float limit no order may fit. Shortening a whole axis keeps it orthogonal,
+        // and here changes its length by less than float precision.
+        private static Vector3d FitToFloat(Vector3d v) =>
+            FitsFloat(v) ? v : v * (float.MaxValue / MaxComponent(v));
+
+        // Relative tolerance (about eight double-precision epsilons) below which a pair counts as orthogonal.
+        private const double PrecisionTolerance = 1.8e-15;
+
+        private static double MaxComponent(Vector3d v) =>
+            Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+
+        // Length computed on a scaled vector so that tiny or large axes do not underflow or overflow when squared.
+        private static double Norm(Vector3d v)
+        {
+            double m = MaxComponent(v);
+            if (m == 0) return 0;
+            var s = v / m;
+            return m * Math.Sqrt(s.X * s.X + s.Y * s.Y + s.Z * s.Z);
+        }
+
+        private static Vector3d Unit(Vector3d v)
+        {
+            double length = Norm(v);
+            return length == 0 ? Vector3d.Zero : v / length;
+        }
+
+        // Leave v unchanged when it is already orthogonal to the axis to double precision,
+        // so rounding in the normalized axis cannot perturb an exactly orthogonal basis.
+        private static Vector3d Remove(Vector3d v, Vector3d unitAxis)
+        {
+            double length = Norm(v);
+            if (unitAxis == Vector3d.Zero || length == 0) return v;
+            if (Math.Abs(Vector3d.Dot(v / length, unitAxis)) <= PrecisionTolerance) return v;
+            return v - unitAxis * Vector3d.Dot(v, unitAxis);
+        }
+
+        private static bool Orthogonal(Vector3d a, Vector3d b)
+        {
+            // Keep the legacy input gate, including rounding when a squared length is subnormal.
+            double al = a.Length, bl = b.Length;
+            return al == 0 || bl == 0 || Math.Abs(Vector3d.Dot(a / al, b / bl)) <= 1e-8;
+        }
+
+        private static Vector3d NarrowedToZero(Vector3d v) =>
+            v != Vector3d.Zero && (float)v.X == 0 && (float)v.Y == 0 && (float)v.Z == 0 ? Vector3d.Zero : v;
+
+        private static void CheckFloatRange(Vector3d v)
+        {
+            _ = Float(v.X);
+            _ = Float(v.Y);
+            _ = Float(v.Z);
+        }
+
+        private static bool FitsFloat(Vector3d v) =>
+            float.IsFinite((float)v.X) && float.IsFinite((float)v.Y) && float.IsFinite((float)v.Z);
+
+        private static double MatrixComponent(double value)
+        {
+            _ = Float(value);
+            return value;
+        }
 
         private static float Float(double value)
         {
@@ -404,6 +550,6 @@ public static class GlbSceneWriter
 
         private static JsonArray Numbers(params double[] values) => new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
 
-        private readonly record struct GeometryBuffer(int Position, int? Normal, int? Indices);
+        private readonly record struct GeometryBuffer(int Position, int? Normal, int? Indices, Vector3d MaxAbsPosition);
     }
 }
