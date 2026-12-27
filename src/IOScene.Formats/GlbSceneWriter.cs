@@ -384,12 +384,22 @@ public static class GlbSceneWriter
             var (x, y, z, t) = transform;
             if (!Orthogonal(x, y) || !Orthogonal(y, z) || !Orthogonal(z, x))
                 throw new InvalidDataException("GLB cannot store a sheared instance transform.");
-            return Numbers(Float(x.X), Float(x.Y), Float(x.Z), 0, Float(y.X), Float(y.Y), Float(y.Z), 0,
-                Float(z.X), Float(z.Y), Float(z.Z), 0, Float(t.X), Float(t.Y), Float(t.Z), 1);
+            // Node matrices are JSON numbers, not binary FLOAT accessors.
+            // Keep the existing finite float range, but do not discard placement precision.
+            return Numbers(MatrixComponent(x.X), MatrixComponent(x.Y), MatrixComponent(x.Z), 0,
+                MatrixComponent(y.X), MatrixComponent(y.Y), MatrixComponent(y.Z), 0,
+                MatrixComponent(z.X), MatrixComponent(z.Y), MatrixComponent(z.Z), 0,
+                MatrixComponent(t.X), MatrixComponent(t.Y), MatrixComponent(t.Z), 1);
         }
 
         private static bool Orthogonal(Vector3d a, Vector3d b) =>
             a.Length == 0 || b.Length == 0 || Math.Abs(Vector3d.Dot(a / a.Length, b / b.Length)) <= 1e-8;
+
+        private static double MatrixComponent(double value)
+        {
+            _ = Float(value);
+            return value;
+        }
 
         private static float Float(double value)
         {
