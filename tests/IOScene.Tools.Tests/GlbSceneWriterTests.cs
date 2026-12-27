@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections;
 using System.Text;
 using System.Text.Json;
 using IOScene.Formats;
@@ -128,6 +129,131 @@ public class GlbSceneWriterTests
         using var json = ReadJson(Export(scene), out _);
         var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
         Assert.False(attributes.TryGetProperty("NORMAL", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_PreservesReferencedNormalsWhenUnusedVerticesHaveNone(bool referenceUndefined)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, new(1, 1, 0), Vector3d.UnitX, Vector3d.UnitY],
+            referenceUndefined ? [0, 1, 3] : [2, 3, 0]);
+        var geometry = scene.Geometries[0];
+        geometry.Normals = [Vector3d.UnitZ, Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY];
+
+        byte[] bytes = Export(scene);
+        using var json = ReadJson(bytes, out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.Equal(!referenceUndefined, attributes.TryGetProperty("NORMAL", out _));
+
+        using var input = new MemoryStream(bytes);
+        var restored = GlbSceneReader.Load(input);
+        var restoredGeometry = Assert.Single(restored.Geometries);
+        Assert.Equal(geometry.Vertices, restoredGeometry.Vertices);
+        Assert.Equal(geometry.Indices, restoredGeometry.Indices);
+        if (referenceUndefined)
+            Assert.Null(restoredGeometry.Normals);
+        else
+            Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY], restoredGeometry.Normals);
+        Assert.Equal(Vector3d.Zero, geometry.Normals[1]);
+        Assert.Empty(restored.Validate());
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 12)]
+    [InlineData(true, 12)]
+    public void Write_EnumeratesNormalTableWithoutIndexingWhenUnusedVerticesAreUndefined(bool referenceUndefined, int triangleCount)
+    {
+        var scene = new SceneDocument();
+        int[] triangle = [1, 2, 3];
+        int[] indices = Enumerable.Repeat(triangle, triangleCount).SelectMany(item => item).ToArray();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], indices);
+        var normals = new CountingNormalList([Vector3d.Zero, referenceUndefined ? Vector3d.Zero : Vector3d.UnitZ,
+            Vector3d.UnitX, Vector3d.UnitY]);
+        scene.Geometries[0].Normals = normals;
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.Equal(!referenceUndefined, attributes.TryGetProperty("NORMAL", out _));
+        Assert.Equal(0, normals.IndexerAccesses);
+    }
+
+    [Fact]
+    public void Write_StopsEnumeratingNonIndexedNormalsAtTheFirstUndefinedOne()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], []);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY]);
+        scene.Geometries[0].Normals = normals;
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.False(attributes.TryGetProperty("NORMAL", out _));
+        // Validation enumerates the whole table once; the writer stops at the first zero normal.
+        Assert.Equal(normals.Count + 1, normals.Enumerated);
+    }
+
+    [Theory]
+    [InlineData(new[] { 0, 1, 2 })]
+    [InlineData(new[] { 0, 1, 2, 1, 3, 2 })]
+    [InlineData(new[] { 1, 2, 3, 2, 1, 0 })]
+    public void Write_StopsEnumeratingIndexedNormalsAtAReferencedFirstUndefinedOne(int[] indices)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], indices);
+        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY]);
+        scene.Geometries[0].Normals = normals;
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.False(attributes.TryGetProperty("NORMAL", out _));
+        Assert.Equal(normals.Count + 1, normals.Enumerated);
+    }
+
+    [Theory]
+    [InlineData(100_002)]
+    [InlineData(1_000_002)]
+    public void Write_StopsAtAReferencedUndefinedNormalThatFollowsAnUnusedOne(int vertexCount)
+    {
+        var scene = new SceneDocument();
+        var vertices = new Vector3d[vertexCount];
+        vertices[2] = Vector3d.UnitX;
+        vertices[3] = Vector3d.UnitY;
+        scene.AddMesh("Panel", vertices, [1, 2, 3]);
+        var values = new Vector3d[vertexCount];
+        Array.Fill(values, Vector3d.UnitZ, 2, vertexCount - 2);
+        var normals = new CountingNormalList(values);
+        var geometry = scene.Geometries[0];
+        using var withoutNormals = new MemoryStream(vertexCount * 12 + 4096);
+        using var withNormals = new MemoryStream(withoutNormals.Capacity);
+
+        // Warm both paths and measure without allocating or growing the output buffers.
+        GlbSceneWriter.Write(scene, Stream.Null);
+        geometry.Normals = normals;
+        GlbSceneWriter.Write(scene, Stream.Null);
+        geometry.Normals = null;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        GlbSceneWriter.Write(scene, withoutNormals);
+        long controlBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        geometry.Normals = normals;
+        int visited = normals.Enumerated;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        GlbSceneWriter.Write(scene, withNormals);
+        long extraBytes = GC.GetAllocatedBytesForCurrentThread() - before - controlBytes;
+
+        byte[] bytes = withNormals.ToArray();
+        Assert.True(bytes.AsSpan().SequenceEqual(withoutNormals.GetBuffer().AsSpan(0, (int)withoutNormals.Length)));
+        using var json = ReadJson(bytes, out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.False(attributes.TryGetProperty("NORMAL", out _));
+        // Validation reads the whole table; the writer reads up to the second normal.
+        Assert.Equal(vertexCount + 2, normals.Enumerated - visited);
+        Assert.True(extraBytes < 8192, $"Checking omitted normals allocated {extraBytes} extra bytes.");
     }
 
     [Theory]
@@ -279,6 +405,33 @@ public class GlbSceneWriterTests
         {
             File.Delete(path);
         }
+    }
+
+    private sealed class CountingNormalList(Vector3d[] normals) : IReadOnlyList<Vector3d>
+    {
+        public int IndexerAccesses { get; private set; }
+        public int Enumerated { get; private set; }
+        public int Count => normals.Length;
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return normals[index];
+            }
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            foreach (var normal in normals)
+            {
+                Enumerated++;
+                yield return normal;
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static byte[] Export(SceneDocument scene)

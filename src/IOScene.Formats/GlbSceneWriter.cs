@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -191,7 +192,7 @@ public static class GlbSceneWriter
             accessor["max"] = Numbers(bounds.Max.X, bounds.Max.Y, bounds.Max.Z);
 
             int? normal = null;
-            if (geometry.Normals is { } normals && normals.All(value => value != Vector3d.Zero))
+            if (geometry.Normals is { } normals && HasRenderableNormals(normals, geometry.Indices))
             {
                 start = binary.BaseStream.Position;
                 foreach (var value in normals) WriteVector(UnitNormal(value));
@@ -225,6 +226,47 @@ public static class GlbSceneWriter
             return new(position, normal, indices);
         }
 
+        private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
+        {
+            // Both lists are enumerated, never indexed: an arbitrary IReadOnlyList may index in linear time.
+            Span<int> smallIndices = stackalloc int[32];
+            int smallCount = 0;
+            BitArray? referenced = null;
+            int position = 0;
+            foreach (var value in normals)
+            {
+                if (value == Vector3d.Zero)
+                {
+                    if (referenced is not null)
+                    {
+                        if (referenced[position]) return false;
+                    }
+                    else if (smallCount != 0)
+                    {
+                        if (smallIndices[..smallCount].Contains(position)) return false;
+                    }
+                    else
+                    {
+                        // Non-indexed geometry draws every vertex. If the first zero normal is drawn,
+                        // the channel is omitted without marking vertices or reading further.
+                        if (indices.Count == 0 || indices.Contains(position)) return false;
+                        // Keep short lists on the stack rather than allocating by vertex count.
+                        if (indices.Count <= smallIndices.Length)
+                        {
+                            foreach (int index in indices) smallIndices[smallCount++] = index;
+                        }
+                        else
+                        {
+                            referenced = new BitArray(normals.Count);
+                            foreach (int index in indices) referenced[index] = true;
+                        }
+                    }
+                }
+                position++;
+            }
+            return true;
+        }
+
         private static Vector3d UnitNormal(Vector3d normal)
         {
             double length = normal.Length;
@@ -234,7 +276,9 @@ public static class GlbSceneWriter
             // The scene already validates finite components; recover the direction of nonzero vectors
             // whose squared length overflowed or is too small for the ordinary normalization path.
             double scale = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
-            return (normal / scale).Normalized();
+            // A zero normal can reach here only for an unreferenced vertex. glTF requires
+            // unit normals throughout the accessor, even for vertices that are never drawn.
+            return scale == 0 ? Vector3d.UnitZ : (normal / scale).Normalized();
         }
 
         private int GetUvs(SceneGeometry geometry, double scaleX, double scaleY)
