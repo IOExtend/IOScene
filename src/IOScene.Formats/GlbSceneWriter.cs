@@ -387,12 +387,12 @@ public static class GlbSceneWriter
             CheckFloatRange(y);
             CheckFloatRange(z);
             CheckFloatRange(t);
+            if (!Orthogonal(x, y) || !Orthogonal(y, z) || !Orthogonal(z, x))
+                throw new InvalidDataException("GLB cannot store a sheared instance transform.");
             // An axis whose components all narrow to zero as floats is written as a zero scale, as before.
             x = NarrowedToZero(x);
             y = NarrowedToZero(y);
             z = NarrowedToZero(z);
-            if (!Orthogonal(x, y) || !Orthogonal(y, z) || !Orthogonal(z, x))
-                throw new InvalidDataException("GLB cannot store a sheared instance transform.");
             // Remove the tolerated residual shear so the written basis decomposes exactly into rotation and scale.
             // If the correction leaves the float range, keep the supplied basis, which was already accepted.
             var (px, py, pz) = Orthogonalize(x, y, z);
@@ -445,7 +445,8 @@ public static class GlbSceneWriter
 
         private static bool Orthogonal(Vector3d a, Vector3d b)
         {
-            if (Norm(a) == 0 || Norm(b) == 0) return true;
+            // An axis so short that its squared length underflows has never been checked for shear.
+            if (a.Length == 0 || b.Length == 0) return true;
             return Math.Abs(Vector3d.Dot(Unit(a), Unit(b))) <= 1e-8;
         }
 

@@ -163,17 +163,31 @@ public class GlbSceneWriterTests
         Assert.Equal(Vector3d.Zero, world);
     }
 
-    [Fact]
-    public void Write_StoresAxisThatNarrowsToZeroAsZeroScale()
+    [Theory]
+    [InlineData(1e-200, 1)] // too short to have a length, so never checked for shear
+    [InlineData(1e-46, 0)]
+    public void Write_StoresAxisThatNarrowsToZeroAsZeroScale(double length, double shear)
     {
         var scene = new SceneDocument();
         scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
-        scene.Instances[0].Transform = new(new Vector3d(1e-200, 0, 0), new Vector3d(1, 1, 0), Vector3d.UnitZ, Vector3d.Zero);
+        scene.Instances[0].Transform = new(new Vector3d(length, 0, 0), new Vector3d(shear, 1, 0), Vector3d.UnitZ, Vector3d.Zero);
 
         using var json = ReadJson(Export(scene), out _);
         var m = json.RootElement.GetProperty("nodes")[2].GetProperty("matrix").EnumerateArray().Select(v => v.GetDouble()).ToArray();
         Assert.All(m, value => Assert.True(double.IsFinite(value)));
         Assert.Equal(new Vector3d(0, 0, 0), new Vector3d(m[0], m[1], m[2]));
+    }
+
+    [Theory]
+    [InlineData(1e-45)]
+    [InlineData(1e-46)] // narrows to zero as a float, but its direction is still sheared
+    public void Write_RejectsShearOnAVeryShortAxis(double length)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Instances[0].Transform = new(new Vector3d(length, 0, 0), new Vector3d(1, 1, 0), Vector3d.UnitZ, Vector3d.Zero);
+
+        Assert.Throws<InvalidDataException>(() => Export(scene));
     }
 
     [Fact]
