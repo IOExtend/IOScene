@@ -191,7 +191,8 @@ public static class GlbSceneWriter
             accessor["max"] = Numbers(bounds.Max.X, bounds.Max.Y, bounds.Max.Z);
 
             int? normal = null;
-            if (geometry.Normals is { } normals && normals.All(value => value != Vector3d.Zero))
+            if (geometry.Normals is { } normals && (normals.All(value => value != Vector3d.Zero) ||
+                (geometry.Indices.Count > 0 && geometry.Indices.All(index => normals[index] != Vector3d.Zero))))
             {
                 start = binary.BaseStream.Position;
                 foreach (var value in normals) WriteVector(UnitNormal(value));
@@ -234,7 +235,9 @@ public static class GlbSceneWriter
             // The scene already validates finite components; recover the direction of nonzero vectors
             // whose squared length overflowed or is too small for the ordinary normalization path.
             double scale = Math.Max(Math.Abs(normal.X), Math.Max(Math.Abs(normal.Y), Math.Abs(normal.Z)));
-            return (normal / scale).Normalized();
+            // A zero normal can reach here only for an unreferenced vertex. glTF requires
+            // unit normals throughout the accessor, even for vertices that are never drawn.
+            return scale == 0 ? Vector3d.UnitZ : (normal / scale).Normalized();
         }
 
         private int GetUvs(SceneGeometry geometry, double scaleX, double scaleY)
