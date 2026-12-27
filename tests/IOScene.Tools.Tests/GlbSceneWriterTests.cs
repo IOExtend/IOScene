@@ -161,14 +161,18 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Write_EnumeratesNormalTableWithoutIndexingWhenUnusedVerticesAreUndefined(bool referenceUndefined)
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    [InlineData(false, 12)]
+    [InlineData(true, 12)]
+    public void Write_EnumeratesNormalTableWithoutIndexingWhenUnusedVerticesAreUndefined(bool referenceUndefined, int triangleCount)
     {
         var scene = new SceneDocument();
-        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)],
-            referenceUndefined ? [0, 1, 3] : [1, 2, 3]);
-        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY]);
+        int[] triangle = [1, 2, 3];
+        int[] indices = Enumerable.Repeat(triangle, triangleCount).SelectMany(item => item).ToArray();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], indices);
+        var normals = new CountingNormalList([Vector3d.Zero, referenceUndefined ? Vector3d.Zero : Vector3d.UnitZ,
+            Vector3d.UnitX, Vector3d.UnitY]);
         scene.Geometries[0].Normals = normals;
 
         using var json = ReadJson(Export(scene), out _);
@@ -210,19 +214,46 @@ public class GlbSceneWriterTests
         Assert.Equal(normals.Count + 1, normals.Enumerated);
     }
 
-    [Fact]
-    public void Write_StopsAtAReferencedUndefinedNormalThatFollowsAnUnusedOne()
+    [Theory]
+    [InlineData(100_002)]
+    [InlineData(1_000_002)]
+    public void Write_StopsAtAReferencedUndefinedNormalThatFollowsAnUnusedOne(int vertexCount)
     {
         var scene = new SceneDocument();
-        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], [1, 2, 3]);
-        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY]);
-        scene.Geometries[0].Normals = normals;
+        var vertices = new Vector3d[vertexCount];
+        vertices[2] = Vector3d.UnitX;
+        vertices[3] = Vector3d.UnitY;
+        scene.AddMesh("Panel", vertices, [1, 2, 3]);
+        var values = new Vector3d[vertexCount];
+        Array.Fill(values, Vector3d.UnitZ, 2, vertexCount - 2);
+        var normals = new CountingNormalList(values);
+        var geometry = scene.Geometries[0];
+        using var withoutNormals = new MemoryStream(vertexCount * 12 + 4096);
+        using var withNormals = new MemoryStream(withoutNormals.Capacity);
 
-        using var json = ReadJson(Export(scene), out _);
+        // Warm both paths and measure without allocating or growing the output buffers.
+        GlbSceneWriter.Write(scene, Stream.Null);
+        geometry.Normals = normals;
+        GlbSceneWriter.Write(scene, Stream.Null);
+        geometry.Normals = null;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        GlbSceneWriter.Write(scene, withoutNormals);
+        long controlBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        geometry.Normals = normals;
+        int visited = normals.Enumerated;
+        before = GC.GetAllocatedBytesForCurrentThread();
+        GlbSceneWriter.Write(scene, withNormals);
+        long extraBytes = GC.GetAllocatedBytesForCurrentThread() - before - controlBytes;
+
+        byte[] bytes = withNormals.ToArray();
+        Assert.True(bytes.AsSpan().SequenceEqual(withoutNormals.GetBuffer().AsSpan(0, (int)withoutNormals.Length)));
+        using var json = ReadJson(bytes, out _);
         var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
         Assert.False(attributes.TryGetProperty("NORMAL", out _));
-        // Validation reads all four; the writer reads up to the second one.
-        Assert.Equal(normals.Count + 2, normals.Enumerated);
+        // Validation reads the whole table; the writer reads up to the second normal.
+        Assert.Equal(vertexCount + 2, normals.Enumerated - visited);
+        Assert.True(extraBytes < 8192, $"Checking omitted normals allocated {extraBytes} extra bytes.");
     }
 
     [Theory]

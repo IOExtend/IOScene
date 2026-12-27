@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -228,21 +229,38 @@ public static class GlbSceneWriter
         private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
         {
             // Both lists are enumerated, never indexed: an arbitrary IReadOnlyList may index in linear time.
-            bool[]? referenced = null;
+            Span<int> smallIndices = stackalloc int[32];
+            int smallCount = 0;
+            BitArray? referenced = null;
             int position = 0;
             foreach (var value in normals)
             {
                 if (value == Vector3d.Zero)
                 {
-                    if (referenced is null)
+                    if (referenced is not null)
+                    {
+                        if (referenced[position]) return false;
+                    }
+                    else if (smallCount != 0)
+                    {
+                        if (smallIndices[..smallCount].Contains(position)) return false;
+                    }
+                    else
                     {
                         // Non-indexed geometry draws every vertex. If the first zero normal is drawn,
                         // the channel is omitted without marking vertices or reading further.
                         if (indices.Count == 0 || indices.Contains(position)) return false;
-                        referenced = new bool[normals.Count];
-                        foreach (int index in indices) referenced[index] = true;
+                        // Keep short lists on the stack rather than allocating by vertex count.
+                        if (indices.Count <= smallIndices.Length)
+                        {
+                            foreach (int index in indices) smallIndices[smallCount++] = index;
+                        }
+                        else
+                        {
+                            referenced = new BitArray(normals.Count);
+                            foreach (int index in indices) referenced[index] = true;
+                        }
                     }
-                    else if (referenced[position]) return false;
                 }
                 position++;
             }
