@@ -82,7 +82,9 @@ translucent or a PNG texture may contain transparency.
 
 The output contains geometry, transforms, appearance, element names, source ids and IFC GlobalIds.
 The IOScene file is the source for property sets, schedules, saved viewpoints and clash results. The writer rejects
-sheared placements, textures without UVs and coordinates outside the float32 range. It omits normals when a geometry
+sheared placements, textures without UVs and coordinates outside the float32 range. Node matrices retain their double-precision
+JSON values within that range; binary vertex attributes are still float32. Readers may narrow transforms when rendering.
+It omits normals when a geometry
 carries a degenerate normal so readers can generate their own.
 
 ### OBJ face normals

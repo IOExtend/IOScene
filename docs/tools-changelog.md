@@ -16,6 +16,8 @@
 
 ### Fixed
 
+- Preserve double-precision GLB node matrix values within the finite float32 range, including nearby placements at large site coordinates.
+
 - Start a new default-named OBJ element on an unnamed object or group declaration instead of merging its geometry into the previous element.
 - Reject unreadable OBJ vertex positions instead of shifting later position indices, and retain empty normal records as unusable normal slots.
 - GLB import evaluates constant untextured MASK opacity against alphaCutoff before quantization; textured masks retain their existing blend approximation.
