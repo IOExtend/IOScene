@@ -227,31 +227,25 @@ public static class GlbSceneWriter
 
         private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
         {
-            // Non-indexed geometry draws every vertex, so the first zero normal is already enough
-            // to omit the channel, without marking positions or enumerating the rest.
-            if (indices.Count == 0)
-            {
-                foreach (var value in normals)
-                    if (value == Vector3d.Zero) return false;
-                return true;
-            }
-
-            // Mark zero normals by position while enumerating, so the index scan never uses the
-            // caller's indexer: an arbitrary IReadOnlyList may index in linear time.
-            bool[]? undefined = null;
+            // Both lists are enumerated, never indexed: an arbitrary IReadOnlyList may index in linear time.
+            bool[]? referenced = null;
             int position = 0;
             foreach (var value in normals)
             {
                 if (value == Vector3d.Zero)
                 {
-                    undefined ??= new bool[normals.Count];
-                    undefined[position] = true;
+                    if (referenced is null)
+                    {
+                        // Non-indexed geometry draws every vertex. If the first zero normal is drawn,
+                        // the channel is omitted without marking vertices or reading further.
+                        if (indices.Count == 0 || indices.Contains(position)) return false;
+                        referenced = new bool[normals.Count];
+                        foreach (int index in indices) referenced[index] = true;
+                    }
+                    else if (referenced[position]) return false;
                 }
                 position++;
             }
-            if (undefined is null) return true;
-            foreach (int index in indices)
-                if (undefined[index]) return false;
             return true;
         }
 

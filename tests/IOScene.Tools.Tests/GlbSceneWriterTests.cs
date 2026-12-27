@@ -194,6 +194,38 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
+    [InlineData(new[] { 0, 1, 2 })]
+    [InlineData(new[] { 0, 1, 2, 1, 3, 2 })]
+    [InlineData(new[] { 1, 2, 3, 2, 1, 0 })]
+    public void Write_StopsEnumeratingIndexedNormalsAtAReferencedFirstUndefinedOne(int[] indices)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], indices);
+        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY]);
+        scene.Geometries[0].Normals = normals;
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.False(attributes.TryGetProperty("NORMAL", out _));
+        Assert.Equal(normals.Count + 1, normals.Enumerated);
+    }
+
+    [Fact]
+    public void Write_StopsAtAReferencedUndefinedNormalThatFollowsAnUnusedOne()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], [1, 2, 3]);
+        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY]);
+        scene.Geometries[0].Normals = normals;
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.False(attributes.TryGetProperty("NORMAL", out _));
+        // Validation reads all four; the writer reads up to the second one.
+        Assert.Equal(normals.Count + 2, normals.Enumerated);
+    }
+
+    [Theory]
     [InlineData(SceneTopology.Points)]
     [InlineData(SceneTopology.Lines)]
     [InlineData(SceneTopology.Triangles)]
