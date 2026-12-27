@@ -131,6 +131,35 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_PreservesReferencedNormalsWhenUnusedVerticesHaveNone(bool referenceUndefined)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, new(1, 1, 0), Vector3d.UnitX, Vector3d.UnitY],
+            referenceUndefined ? [0, 1, 3] : [2, 3, 0]);
+        var geometry = scene.Geometries[0];
+        geometry.Normals = [Vector3d.UnitZ, Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY];
+
+        byte[] bytes = Export(scene);
+        using var json = ReadJson(bytes, out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.Equal(!referenceUndefined, attributes.TryGetProperty("NORMAL", out _));
+
+        using var input = new MemoryStream(bytes);
+        var restored = GlbSceneReader.Load(input);
+        var restoredGeometry = Assert.Single(restored.Geometries);
+        Assert.Equal(geometry.Vertices, restoredGeometry.Vertices);
+        Assert.Equal(geometry.Indices, restoredGeometry.Indices);
+        if (referenceUndefined)
+            Assert.Null(restoredGeometry.Normals);
+        else
+            Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY], restoredGeometry.Normals);
+        Assert.Equal(Vector3d.Zero, geometry.Normals[1]);
+        Assert.Empty(restored.Validate());
+    }
+
+    [Theory]
     [InlineData(SceneTopology.Points)]
     [InlineData(SceneTopology.Lines)]
     [InlineData(SceneTopology.Triangles)]
