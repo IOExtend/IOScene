@@ -78,6 +78,8 @@ public static class GlbSceneWriter
         private readonly Dictionary<int, (int Index, bool MayHaveTransparency)> _textureEntries = new();
         private readonly Dictionary<(int GeometryId, int? Material), int> _meshIndices = new();
 
+        private const int UsesX = 1, UsesY = 2, UsesZ = 4, UsesAllAxes = UsesX | UsesY | UsesZ;
+
         public JsonObject Build()
         {
             // This rotation maps Z up to Y up and keeps the coordinate system right-handed.
@@ -104,7 +106,8 @@ public static class GlbSceneWriter
                 if (geometry.Vertices.Count == 0) continue;
                 var mesh = GetMesh(geometry, instance);
                 var node = new JsonObject { ["mesh"] = mesh };
-                if (instance.Transform is { } transform && transform != Transform3d.Identity) node["matrix"] = Matrix(transform);
+                if (instance.Transform is { } transform && transform != Transform3d.Identity)
+                    node["matrix"] = Matrix(transform, _geometryBuffers[geometry.Id].UsedAxes);
                 if (instance.Name is not null) node["name"] = instance.Name;
                 AddChild(_elementNodes[instance.ElementId], _nodes.Count);
                 _nodes.Add(node);
@@ -223,7 +226,11 @@ public static class GlbSceneWriter
                 // Exclude padding from the index view and align the next buffer view and BIN chunk.
                 while (binary.BaseStream.Position % 4 != 0) binary.Write((byte)0);
             }
-            return new(position, normal, indices);
+            // Use the bounds of the written positions, so instances do not have to scan shared geometry again.
+            int usedAxes = (bounds.Min.X != 0 || bounds.Max.X != 0 ? UsesX : 0)
+                         | (bounds.Min.Y != 0 || bounds.Max.Y != 0 ? UsesY : 0)
+                         | (bounds.Min.Z != 0 || bounds.Max.Z != 0 ? UsesZ : 0);
+            return new(position, normal, indices, usedAxes);
         }
 
         private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
@@ -379,7 +386,7 @@ public static class GlbSceneWriter
             binary.Write(Float(vector.Z));
         }
 
-        private static JsonArray Matrix(Transform3d transform)
+        private static JsonArray Matrix(Transform3d transform, int usedAxes = UsesAllAxes)
         {
             var (x, y, z, t) = transform;
             // Check the supplied values before any correction so that a correction cannot change the outcome.
@@ -393,8 +400,15 @@ public static class GlbSceneWriter
             x = NarrowedToZero(x);
             y = NarrowedToZero(y);
             z = NarrowedToZero(z);
-            // Remove the tolerated residual shear so the written basis decomposes exactly into rotation and scale.
-            var (px, py, pz) = Orthogonalize(x, y, z);
+            // Remove tolerated shear, letting unused columns take the correction before moving vertices.
+            var (px, py, pz) = usedAxes switch
+            {
+                UsesY => OrthogonalizeInOrder(x, y, z, 1, 0, 2),
+                UsesZ => OrthogonalizeInOrder(x, y, z, 2, 0, 1),
+                UsesX | UsesZ => OrthogonalizeInOrder(x, y, z, 0, 2, 1),
+                UsesY | UsesZ => OrthogonalizeInOrder(x, y, z, 1, 2, 0),
+                _ => Orthogonalize(x, y, z),
+            };
             // The correction can push an axis at the float limit past it; then correct the other axes instead.
             if (!FitsFloat(px) || !FitsFloat(py) || !FitsFloat(pz))
                 (px, py, pz) = OrthogonalizeLargestFirst(x, y, z);
@@ -407,7 +421,7 @@ public static class GlbSceneWriter
                 MatrixComponent(t.X), MatrixComponent(t.Y), MatrixComponent(t.Z), 1);
         }
 
-        // Gram-Schmidt: X keeps its direction, Y and Z lose their components along the earlier axes.
+        // Gram-Schmidt: the first column stays fixed; the others lose components along earlier columns.
         private static (Vector3d X, Vector3d Y, Vector3d Z) Orthogonalize(Vector3d x, Vector3d y, Vector3d z)
         {
             var ux = Unit(x);
@@ -415,6 +429,14 @@ public static class GlbSceneWriter
             var uy = Unit(y);
             z = Remove(Remove(z, ux), uy);
             return (x, y, z);
+        }
+
+        private static (Vector3d X, Vector3d Y, Vector3d Z) OrthogonalizeInOrder(
+            Vector3d x, Vector3d y, Vector3d z, int first, int second, int third)
+        {
+            Span<Vector3d> axes = stackalloc Vector3d[] { x, y, z };
+            (axes[first], axes[second], axes[third]) = Orthogonalize(axes[first], axes[second], axes[third]);
+            return (axes[0], axes[1], axes[2]);
         }
 
         // The same projection starting from the axis nearest the float limit, which is then written as
@@ -503,6 +525,6 @@ public static class GlbSceneWriter
 
         private static JsonArray Numbers(params double[] values) => new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
 
-        private readonly record struct GeometryBuffer(int Position, int? Normal, int? Indices);
+        private readonly record struct GeometryBuffer(int Position, int? Normal, int? Indices, int UsedAxes);
     }
 }

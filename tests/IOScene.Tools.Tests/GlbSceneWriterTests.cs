@@ -164,6 +164,19 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
+    [InlineData(1.000000019, 1048576, true)]
+    [InlineData(1, 1048576, true)] // exactly orthogonal control
+    [InlineData(1.000000019, 1, false)] // near-origin control
+    public void Write_KeepsPlacedPanelCornerWhenUnusedAxisIsSheared(double xy, double offset, bool cancel)
+    {
+        var y = new Vector3d(-1, 1, 0);
+        var vertex = new Vector3d(0, offset, 0);
+        var transform = new Transform3d(new Vector3d(1, xy, 0), y, Vector3d.UnitZ,
+            cancel ? -(y * offset) : Vector3d.Zero);
+        AssertPlacedCornerInBothReadbacks(transform, vertex, vertex + Vector3d.UnitY, Vector3d.UnitZ, 1e-7);
+    }
+
+    [Theory]
     [InlineData(1e-200, 1)] // too short to have a length, so never checked for shear
     [InlineData(1.7e-162, 1.2e-8)] // squared length rounds up to a positive subnormal
     [InlineData(1e-46, 0)]
@@ -648,19 +661,40 @@ public class GlbSceneWriterTests
 
     // One reader multiplies the node matrix. Another keeps scale and rotation: the scales are the column
     // lengths and the orthonormal rotation is built here from the X and Z columns.
-    private static void AssertOrthogonalInBothReadbacks(Vector3d[] columns, Vector3d vertex)
+    private static void AssertOrthogonalInBothReadbacks(Vector3d[] columns, Vector3d vertex,
+        Vector3d translation = default, Vector3d? expected = null, double tolerance = 1e-6)
     {
         var (x, y, z) = (columns[0], columns[1], columns[2]);
         var rx = x / x.Length;
         var rz = z / z.Length;
         var ry = Vector3d.Cross(rz, rx);
-        var direct = x * vertex.X + y * vertex.Y + z * vertex.Z;
-        var decomposed = rx * (x.Length * vertex.X) + ry * (y.Length * vertex.Y) + rz * (z.Length * vertex.Z);
+        var direct = x * vertex.X + y * vertex.Y + z * vertex.Z + translation;
+        var decomposed = rx * (x.Length * vertex.X) + ry * (y.Length * vertex.Y) + rz * (z.Length * vertex.Z) + translation;
 
         Assert.True(Math.Abs(Vector3d.Dot(rx, y / y.Length)) < 1e-12);
         Assert.True(Math.Abs(Vector3d.Dot(rz, y / y.Length)) < 1e-12);
         Assert.True(Math.Abs(Vector3d.Dot(rx, rz)) < 1e-12);
-        Assert.True((direct - decomposed).Length < 1e-6);
+        Assert.True(Vector3d.Distance(direct, decomposed) < tolerance);
+        if (expected is { } world)
+            Assert.True(Vector3d.Distance(world, decomposed) < tolerance, $"TRS corner: {decomposed}; expected {world}.");
+    }
+
+    private static void AssertPlacedCornerInBothReadbacks(Transform3d transform, Vector3d corner,
+        Vector3d second, Vector3d third, double tolerance)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [corner, second, third], [0, 1, 2]);
+        scene.Instances[0].Transform = transform;
+
+        using var glb = new MemoryStream(Export(scene));
+        var restored = GlbSceneReader.Load(glb);
+        var placement = Assert.Single(restored.Instances).Transform!.Value;
+        var vertex = Assert.Single(restored.Geometries).Vertices[0];
+        var expected = transform.Apply(corner);
+        var actual = placement.Apply(vertex);
+        Assert.True(Vector3d.Distance(expected, actual) < tolerance, $"Matrix corner: {actual}; expected {expected}.");
+        AssertOrthogonalInBothReadbacks([placement.XAxis, placement.YAxis, placement.ZAxis],
+            vertex, placement.Translation, expected, tolerance);
     }
 
     private static byte[] Export(SceneDocument scene)
