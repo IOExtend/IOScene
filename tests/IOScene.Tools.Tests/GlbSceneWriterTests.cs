@@ -44,6 +44,69 @@ public class GlbSceneWriterTests
         Assert.Equal(3, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(binStart + 8)));
     }
 
+    [Theory]
+    [InlineData(1000000.125, 2000000.0625, -3000000.125)]
+    [InlineData(16777216.125, -16777216.375, 0.125)]
+    public void Write_PreservesGeoreferencedPlacementAndSharedMesh(double x, double y, double z)
+    {
+        var scene = new SceneDocument();
+        var element = scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        var first = new Vector3d(x, y, z);
+        var second = first + new Vector3d(0.125, 0, 0);
+        scene.Instances[0].Transform = new(Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, first);
+        scene.Instances.Add(new SceneInstance
+        {
+            ElementId = element.Id,
+            GeometryId = scene.Geometries[0].Id,
+            Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, second),
+        });
+
+        byte[] bytes = Export(scene);
+        using var json = ReadJson(bytes, out _);
+        var nodes = json.RootElement.GetProperty("nodes");
+        var placements = nodes.EnumerateArray().Where(node => node.TryGetProperty("mesh", out _)).ToArray();
+        Assert.Equal(first.X, placements[0].GetProperty("matrix")[12].GetDouble());
+        Assert.Equal(first.Y, placements[0].GetProperty("matrix")[13].GetDouble());
+        Assert.Equal(first.Z, placements[0].GetProperty("matrix")[14].GetDouble());
+        Assert.Equal(second.X, placements[1].GetProperty("matrix")[12].GetDouble());
+        Assert.Single(json.RootElement.GetProperty("meshes").EnumerateArray());
+
+        using var input = new MemoryStream(bytes);
+        var restored = GlbSceneReader.Load(input);
+        Assert.Empty(restored.Validate());
+        Assert.Single(restored.Geometries);
+        Assert.Equal(first, restored.Instances[0].Transform!.Value.Translation);
+        Assert.Equal(second, restored.Instances[1].Transform!.Value.Translation);
+        Assert.Equal(-Vector3d.UnitX, restored.Instances[1].Transform!.Value.XAxis);
+        Assert.Equal(new Vector3d(0.125, 0, 0), restored.Instances[1].Transform!.Value.Translation - restored.Instances[0].Transform!.Value.Translation);
+    }
+
+    [Fact]
+    public void Write_KeepsDoublePrecisionInRotationAndScaleMatrix()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        const double angle = 0.43;
+        var x = new Vector3d(Math.Cos(angle), Math.Sin(angle), 0) * 1.125;
+        var y = new Vector3d(-Math.Sin(angle), Math.Cos(angle), 0) * 0.75;
+        var z = new Vector3d(0, 0, 0.123456789123);
+        var transform = new Transform3d(x, y, z, new Vector3d(7.125, 8.25, 9.5));
+        scene.Instances[0].Transform = transform;
+
+        using var input = new MemoryStream(Export(scene));
+        var restored = GlbSceneReader.Load(input);
+        Assert.Equal(transform, Assert.Single(restored.Instances).Transform!.Value);
+    }
+
+    [Fact]
+    public void Write_RejectsPlacementBeyondFiniteFloatRange()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Instances[0].Transform = new(Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, new Vector3d(1e40, 0, 0));
+        Assert.Throws<InvalidDataException>(() => Export(scene));
+    }
+
     [Fact]
     public void Write_EmbedsTextureAndUsesLinearOverrideAndScaledUv()
     {
