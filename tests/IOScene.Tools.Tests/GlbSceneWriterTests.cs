@@ -202,21 +202,36 @@ public class GlbSceneWriterTests
         Assert.Throws<InvalidDataException>(() => Export(scene));
     }
 
-    [Fact]
-    public void Write_AcceptsSuppliedBasisWhenProjectionWouldLeaveFloatRange()
+    [Theory]
+    [InlineData(1 - 1.0 / (1 << 26), 0)]
+    [InlineData(1, (double)(1L << 50) * (1L << 50))]
+    public void Write_CorrectsShorterAxisWhenProjectionWouldLeaveFloatRange(double xx, double shear)
     {
-        var scene = new SceneDocument();
-        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
-        // The supplied values are finite floats; projecting them would push Y.X out of range,
-        // so the supplied basis is written instead.
+        // The supplied values are finite floats, but projecting Y against X would push Y.X out of range.
         double limit = (double)float.MaxValue + Math.ScaleB(1, 103);
-        double d = Math.ScaleB(1, 100);
-        var y = new Vector3d(-limit + d / 4, (limit - d / 4) / 2 + d, 0);
-        scene.Instances[0].Transform = new(new Vector3d(1, 2, 0), y, Vector3d.UnitZ, Vector3d.Zero);
+        double large = limit - Math.ScaleB(1, 98);
+        var y = new Vector3d(-large, large / 2 + shear, 0);
 
-        using var json = ReadJson(Export(scene), out _);
-        var m = json.RootElement.GetProperty("nodes")[2].GetProperty("matrix").EnumerateArray().Select(v => v.GetDouble()).ToArray();
-        Assert.Equal(y, new Vector3d(m[4], m[5], m[6]));
+        var columns = ExportBasis(new Vector3d(xx, 2, 0), y, Vector3d.UnitZ);
+
+        Assert.Equal(y, columns[1]);
+        AssertOrthogonalInBothReadbacks(columns, new Vector3d(0, Math.ScaleB(1, -100), 0));
+    }
+
+    [Fact]
+    public void Write_KeepsBasisOrthogonalWhenTwoAxesAreAtTheFloatLimit()
+    {
+        // Projecting either of X and Y against the other leaves the float range.
+        double limit = (double)float.MaxValue + Math.ScaleB(1, 103);
+        double large = limit - Math.ScaleB(1, 98);
+        var x = new Vector3d(large, large / 2, large);
+        var y = new Vector3d(large / 2 - large * Math.ScaleB(1, -26), large, -large);
+
+        var columns = ExportBasis(x, y, new Vector3d(-2, 2, 1));
+
+        Assert.True((columns[0] - x).Length < 1e-7 * x.Length);
+        Assert.True((columns[1] - y).Length < 1e-7 * y.Length);
+        AssertOrthogonalInBothReadbacks(columns, new Vector3d(0, Math.ScaleB(1, -100), 0));
     }
 
     [Fact]
@@ -616,6 +631,34 @@ public class GlbSceneWriterTests
         }
 
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static Vector3d[] ExportBasis(Vector3d x, Vector3d y, Vector3d z)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Instances[0].Transform = new(x, y, z, Vector3d.Zero);
+
+        using var json = ReadJson(Export(scene), out _);
+        var m = json.RootElement.GetProperty("nodes")[2].GetProperty("matrix").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        return [new(m[0], m[1], m[2]), new(m[4], m[5], m[6]), new(m[8], m[9], m[10])];
+    }
+
+    // One reader multiplies the node matrix. Another keeps scale and rotation: the scales are the column
+    // lengths and the orthonormal rotation is built here from the X and Z columns.
+    private static void AssertOrthogonalInBothReadbacks(Vector3d[] columns, Vector3d vertex)
+    {
+        var (x, y, z) = (columns[0], columns[1], columns[2]);
+        var rx = x / x.Length;
+        var rz = z / z.Length;
+        var ry = Vector3d.Cross(rz, rx);
+        var direct = x * vertex.X + y * vertex.Y + z * vertex.Z;
+        var decomposed = rx * (x.Length * vertex.X) + ry * (y.Length * vertex.Y) + rz * (z.Length * vertex.Z);
+
+        Assert.True(Math.Abs(Vector3d.Dot(rx, y / y.Length)) < 1e-12);
+        Assert.True(Math.Abs(Vector3d.Dot(rz, y / y.Length)) < 1e-12);
+        Assert.True(Math.Abs(Vector3d.Dot(rx, rz)) < 1e-12);
+        Assert.True((direct - decomposed).Length < 1e-6);
     }
 
     private static byte[] Export(SceneDocument scene)

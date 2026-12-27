@@ -394,9 +394,11 @@ public static class GlbSceneWriter
             y = NarrowedToZero(y);
             z = NarrowedToZero(z);
             // Remove the tolerated residual shear so the written basis decomposes exactly into rotation and scale.
-            // If the correction leaves the float range, keep the supplied basis, which was already accepted.
             var (px, py, pz) = Orthogonalize(x, y, z);
-            if (FitsFloat(px) && FitsFloat(py) && FitsFloat(pz)) (x, y, z) = (px, py, pz);
+            // The correction can push an axis at the float limit past it; then correct the other axes instead.
+            if (!FitsFloat(px) || !FitsFloat(py) || !FitsFloat(pz))
+                (px, py, pz) = OrthogonalizeLargestFirst(x, y, z);
+            (x, y, z) = (FitToFloat(px), FitToFloat(py), FitToFloat(pz));
             // Node matrices are JSON numbers, not binary FLOAT accessors.
             // Keep the existing finite float range, but do not discard placement precision.
             return Numbers(MatrixComponent(x.X), MatrixComponent(x.Y), MatrixComponent(x.Z), 0,
@@ -415,13 +417,32 @@ public static class GlbSceneWriter
             return (x, y, z);
         }
 
+        // The same projection starting from the axis nearest the float limit, which is then written as
+        // supplied while the smaller axes, which have room to move, take the correction.
+        private static (Vector3d X, Vector3d Y, Vector3d Z) OrthogonalizeLargestFirst(Vector3d x, Vector3d y, Vector3d z)
+        {
+            Vector3d[] axes = [x, y, z];
+            int[] order = [.. Enumerable.Range(0, 3).OrderByDescending(i => MaxComponent(axes[i]))];
+            (axes[order[0]], axes[order[1]], axes[order[2]]) =
+                Orthogonalize(axes[order[0]], axes[order[1]], axes[order[2]]);
+            return (axes[0], axes[1], axes[2]);
+        }
+
+        // With two axes at the float limit no order may fit. Shortening a whole axis keeps it orthogonal,
+        // and here changes its length by less than float precision.
+        private static Vector3d FitToFloat(Vector3d v) =>
+            FitsFloat(v) ? v : v * (float.MaxValue / MaxComponent(v));
+
         // Relative tolerance (about eight double-precision epsilons) below which a pair counts as orthogonal.
         private const double PrecisionTolerance = 1.8e-15;
+
+        private static double MaxComponent(Vector3d v) =>
+            Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
 
         // Length computed on a scaled vector so that tiny or large axes do not underflow or overflow when squared.
         private static double Norm(Vector3d v)
         {
-            double m = Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+            double m = MaxComponent(v);
             if (m == 0) return 0;
             var s = v / m;
             return m * Math.Sqrt(s.X * s.X + s.Y * s.Y + s.Z * s.Z);
