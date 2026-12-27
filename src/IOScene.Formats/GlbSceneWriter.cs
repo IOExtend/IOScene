@@ -382,10 +382,21 @@ public static class GlbSceneWriter
         private static JsonArray Matrix(Transform3d transform)
         {
             var (x, y, z, t) = transform;
+            // Check the supplied values before any correction so that a correction cannot change the outcome.
+            CheckFloatRange(x);
+            CheckFloatRange(y);
+            CheckFloatRange(z);
+            CheckFloatRange(t);
+            // An axis whose components all narrow to zero as floats is written as a zero scale, as before.
+            x = NarrowedToZero(x);
+            y = NarrowedToZero(y);
+            z = NarrowedToZero(z);
             if (!Orthogonal(x, y) || !Orthogonal(y, z) || !Orthogonal(z, x))
                 throw new InvalidDataException("GLB cannot store a sheared instance transform.");
             // Remove the tolerated residual shear so the written basis decomposes exactly into rotation and scale.
-            (x, y, z) = Orthogonalize(x, y, z);
+            // If the correction leaves the float range, keep the supplied basis, which was already accepted.
+            var (px, py, pz) = Orthogonalize(x, y, z);
+            if (FitsFloat(px) && FitsFloat(py) && FitsFloat(pz)) (x, y, z) = (px, py, pz);
             // Node matrices are JSON numbers, not binary FLOAT accessors.
             // Keep the existing finite float range, but do not discard placement precision.
             return Numbers(MatrixComponent(x.X), MatrixComponent(x.Y), MatrixComponent(x.Z), 0,
@@ -404,13 +415,52 @@ public static class GlbSceneWriter
             return (x, y, z);
         }
 
-        private static Vector3d Unit(Vector3d v) => v.Length == 0 ? Vector3d.Zero : v / v.Length;
+        // Relative tolerance (about eight double-precision epsilons) below which a pair counts as orthogonal.
+        private const double PrecisionTolerance = 1.8e-15;
 
-        private static Vector3d Remove(Vector3d v, Vector3d unitAxis) =>
-            unitAxis == Vector3d.Zero ? v : v - unitAxis * Vector3d.Dot(v, unitAxis);
+        // Length computed on a scaled vector so that tiny or large axes do not underflow or overflow when squared.
+        private static double Norm(Vector3d v)
+        {
+            double m = Math.Max(Math.Abs(v.X), Math.Max(Math.Abs(v.Y), Math.Abs(v.Z)));
+            if (m == 0) return 0;
+            var s = v / m;
+            return m * Math.Sqrt(s.X * s.X + s.Y * s.Y + s.Z * s.Z);
+        }
 
-        private static bool Orthogonal(Vector3d a, Vector3d b) =>
-            a.Length == 0 || b.Length == 0 || Math.Abs(Vector3d.Dot(a / a.Length, b / b.Length)) <= 1e-8;
+        private static Vector3d Unit(Vector3d v)
+        {
+            double length = Norm(v);
+            return length == 0 ? Vector3d.Zero : v / length;
+        }
+
+        // Leave v unchanged when it is already orthogonal to the axis to double precision,
+        // so rounding in the normalized axis cannot perturb an exactly orthogonal basis.
+        private static Vector3d Remove(Vector3d v, Vector3d unitAxis)
+        {
+            double length = Norm(v);
+            if (unitAxis == Vector3d.Zero || length == 0) return v;
+            if (Math.Abs(Vector3d.Dot(v / length, unitAxis)) <= PrecisionTolerance) return v;
+            return v - unitAxis * Vector3d.Dot(v, unitAxis);
+        }
+
+        private static bool Orthogonal(Vector3d a, Vector3d b)
+        {
+            if (Norm(a) == 0 || Norm(b) == 0) return true;
+            return Math.Abs(Vector3d.Dot(Unit(a), Unit(b))) <= 1e-8;
+        }
+
+        private static Vector3d NarrowedToZero(Vector3d v) =>
+            v != Vector3d.Zero && (float)v.X == 0 && (float)v.Y == 0 && (float)v.Z == 0 ? Vector3d.Zero : v;
+
+        private static void CheckFloatRange(Vector3d v)
+        {
+            _ = Float(v.X);
+            _ = Float(v.Y);
+            _ = Float(v.Z);
+        }
+
+        private static bool FitsFloat(Vector3d v) =>
+            float.IsFinite((float)v.X) && float.IsFinite((float)v.Y) && float.IsFinite((float)v.Z);
 
         private static double MatrixComponent(double value)
         {

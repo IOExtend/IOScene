@@ -139,6 +139,73 @@ public class GlbSceneWriterTests
     }
 
     [Fact]
+    public void Write_KeepsExactlyOrthogonalNonAxisBasisAndCancellingTranslation()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        var x = new Vector3d(1, 3, 7);
+        var y = new Vector3d(3, -1, 0) * Math.ScaleB(1, 31);
+        var z = new Vector3d(7, 21, -10);
+        var vertex = new Vector3d(0, Math.ScaleB(1, 20), 0);
+        var translation = -(y * vertex.Y);
+        scene.Instances[0].Transform = new(x, y, z, translation);
+
+        using var json = ReadJson(Export(scene), out _);
+        var m = json.RootElement.GetProperty("nodes")[2].GetProperty("matrix").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        Vector3d Column(int i) => new(m[4 * i], m[4 * i + 1], m[4 * i + 2]);
+
+        // Exact input axes must be written unchanged, not rounded by a projection.
+        Assert.Equal(x, Column(0));
+        Assert.Equal(y, Column(1));
+        Assert.Equal(z, Column(2));
+        // The vertex must stay at its original transformed position, so the translation cancels it exactly.
+        var world = Column(0) * vertex.X + Column(1) * vertex.Y + Column(2) * vertex.Z + new Vector3d(m[12], m[13], m[14]);
+        Assert.Equal(Vector3d.Zero, world);
+    }
+
+    [Fact]
+    public void Write_StoresAxisThatNarrowsToZeroAsZeroScale()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.Instances[0].Transform = new(new Vector3d(1e-200, 0, 0), new Vector3d(1, 1, 0), Vector3d.UnitZ, Vector3d.Zero);
+
+        using var json = ReadJson(Export(scene), out _);
+        var m = json.RootElement.GetProperty("nodes")[2].GetProperty("matrix").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        Assert.All(m, value => Assert.True(double.IsFinite(value)));
+        Assert.Equal(new Vector3d(0, 0, 0), new Vector3d(m[0], m[1], m[2]));
+    }
+
+    [Fact]
+    public void Write_RejectsSuppliedBasisOutsideFiniteFloatRange()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        // The supplied Y.X rounds to infinity as a float, so it is rejected before any projection.
+        double limit = (double)float.MaxValue + Math.ScaleB(1, 103);
+        double d = Math.ScaleB(1, 100);
+        scene.Instances[0].Transform = new(new Vector3d(1, 2, 0), new Vector3d(-limit, limit / 2 - d, 0), Vector3d.UnitZ, Vector3d.Zero);
+        Assert.Throws<InvalidDataException>(() => Export(scene));
+    }
+
+    [Fact]
+    public void Write_AcceptsSuppliedBasisWhenProjectionWouldLeaveFloatRange()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        // The supplied values are finite floats; projecting them would push Y.X out of range,
+        // so the supplied basis is written instead.
+        double limit = (double)float.MaxValue + Math.ScaleB(1, 103);
+        double d = Math.ScaleB(1, 100);
+        var y = new Vector3d(-limit + d / 4, (limit - d / 4) / 2 + d, 0);
+        scene.Instances[0].Transform = new(new Vector3d(1, 2, 0), y, Vector3d.UnitZ, Vector3d.Zero);
+
+        using var json = ReadJson(Export(scene), out _);
+        var m = json.RootElement.GetProperty("nodes")[2].GetProperty("matrix").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        Assert.Equal(y, new Vector3d(m[4], m[5], m[6]));
+    }
+
+    [Fact]
     public void Write_RejectsPlacementBeyondFiniteFloatRange()
     {
         var scene = new SceneDocument();
