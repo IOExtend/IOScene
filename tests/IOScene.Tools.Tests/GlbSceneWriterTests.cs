@@ -177,6 +177,22 @@ public class GlbSceneWriterTests
         Assert.Equal(0, normals.IndexerAccesses);
     }
 
+    [Fact]
+    public void Write_StopsEnumeratingNonIndexedNormalsAtTheFirstUndefinedOne()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)], []);
+        scene.Geometries[0].Topology = SceneTopology.Points;
+        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY]);
+        scene.Geometries[0].Normals = normals;
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.False(attributes.TryGetProperty("NORMAL", out _));
+        // Validation enumerates the whole table once; the writer stops at the first zero normal.
+        Assert.Equal(normals.Count + 1, normals.Enumerated);
+    }
+
     [Theory]
     [InlineData(SceneTopology.Points)]
     [InlineData(SceneTopology.Lines)]
@@ -331,6 +347,7 @@ public class GlbSceneWriterTests
     private sealed class CountingNormalList(Vector3d[] normals) : IReadOnlyList<Vector3d>
     {
         public int IndexerAccesses { get; private set; }
+        public int Enumerated { get; private set; }
         public int Count => normals.Length;
 
         public Vector3d this[int index]
@@ -342,7 +359,15 @@ public class GlbSceneWriterTests
             }
         }
 
-        public IEnumerator<Vector3d> GetEnumerator() => ((IEnumerable<Vector3d>)normals).GetEnumerator();
+        public IEnumerator<Vector3d> GetEnumerator()
+        {
+            foreach (var normal in normals)
+            {
+                Enumerated++;
+                yield return normal;
+            }
+        }
+
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 

@@ -227,6 +227,15 @@ public static class GlbSceneWriter
 
         private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
         {
+            // Non-indexed geometry draws every vertex, so the first zero normal is already enough
+            // to omit the channel, without marking positions or enumerating the rest.
+            if (indices.Count == 0)
+            {
+                foreach (var value in normals)
+                    if (value == Vector3d.Zero) return false;
+                return true;
+            }
+
             // Mark zero normals by position while enumerating, so the index scan never uses the
             // caller's indexer: an arbitrary IReadOnlyList may index in linear time.
             bool[]? undefined = null;
@@ -241,7 +250,6 @@ public static class GlbSceneWriter
                 position++;
             }
             if (undefined is null) return true;
-            if (indices.Count == 0) return false;
             foreach (int index in indices)
                 if (undefined[index]) return false;
             return true;
