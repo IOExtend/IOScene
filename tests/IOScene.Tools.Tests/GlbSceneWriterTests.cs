@@ -249,6 +249,23 @@ public class GlbSceneWriterTests
         AssertOrthogonalInBothReadbacks(columns, new Vector3d(0, Math.ScaleB(1, -100), 0));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // use every axis so the unused-axis preference cannot mask the fallback
+    public void Write_TriesAnotherAxisOrderBeforeShorteningBasisAtFloatLimit(bool includeX)
+    {
+        double max = float.MaxValue;
+        double large = max + Math.ScaleB(1, 103) - Math.ScaleB(1, 98);
+        double offset = Math.ScaleB(1, -100);
+        var x = new Vector3d(large, large / 2, large);
+        var y = new Vector3d(max / 2, large, -large);
+        var z = new Vector3d(-2.00000002, 2, 1);
+        var corner = new Vector3d(0, offset, 0);
+        var transform = new Transform3d(x, y, z, -(y * offset));
+        var second = includeX ? Vector3d.UnitX * Math.ScaleB(1, -120) : Vector3d.Zero;
+        AssertPlacedCornerInBothReadbacks(transform, corner, second, Vector3d.UnitZ, 1e-6);
+    }
+
     [Fact]
     public void Write_RejectsPlacementBeyondFiniteFloatRange()
     {

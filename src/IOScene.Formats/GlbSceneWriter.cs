@@ -78,7 +78,7 @@ public static class GlbSceneWriter
         private readonly Dictionary<int, (int Index, bool MayHaveTransparency)> _textureEntries = new();
         private readonly Dictionary<(int GeometryId, int? Material), int> _meshIndices = new();
 
-        private const int UsesX = 1, UsesY = 2, UsesZ = 4, UsesAllAxes = UsesX | UsesY | UsesZ;
+        private const int UsesX = 1, UsesY = 2, UsesZ = 4;
 
         public JsonObject Build()
         {
@@ -107,7 +107,7 @@ public static class GlbSceneWriter
                 var mesh = GetMesh(geometry, instance);
                 var node = new JsonObject { ["mesh"] = mesh };
                 if (instance.Transform is { } transform && transform != Transform3d.Identity)
-                    node["matrix"] = Matrix(transform, _geometryBuffers[geometry.Id].UsedAxes);
+                    node["matrix"] = Matrix(transform, _geometryBuffers[geometry.Id].MaxAbsPosition);
                 if (instance.Name is not null) node["name"] = instance.Name;
                 AddChild(_elementNodes[instance.ElementId], _nodes.Count);
                 _nodes.Add(node);
@@ -227,10 +227,9 @@ public static class GlbSceneWriter
                 while (binary.BaseStream.Position % 4 != 0) binary.Write((byte)0);
             }
             // Use the bounds of the written positions, so instances do not have to scan shared geometry again.
-            int usedAxes = (bounds.Min.X != 0 || bounds.Max.X != 0 ? UsesX : 0)
-                         | (bounds.Min.Y != 0 || bounds.Max.Y != 0 ? UsesY : 0)
-                         | (bounds.Min.Z != 0 || bounds.Max.Z != 0 ? UsesZ : 0);
-            return new(position, normal, indices, usedAxes);
+            var maxAbsPosition = new Vector3d(Math.Max(-bounds.Min.X, bounds.Max.X),
+                Math.Max(-bounds.Min.Y, bounds.Max.Y), Math.Max(-bounds.Min.Z, bounds.Max.Z));
+            return new(position, normal, indices, maxAbsPosition);
         }
 
         private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
@@ -386,7 +385,7 @@ public static class GlbSceneWriter
             binary.Write(Float(vector.Z));
         }
 
-        private static JsonArray Matrix(Transform3d transform, int usedAxes = UsesAllAxes)
+        private static JsonArray Matrix(Transform3d transform, Vector3d maxAbsPosition = default)
         {
             var (x, y, z, t) = transform;
             // Check the supplied values before any correction so that a correction cannot change the outcome.
@@ -401,6 +400,9 @@ public static class GlbSceneWriter
             y = NarrowedToZero(y);
             z = NarrowedToZero(z);
             // Remove tolerated shear, letting unused columns take the correction before moving vertices.
+            int usedAxes = (maxAbsPosition.X != 0 ? UsesX : 0)
+                         | (maxAbsPosition.Y != 0 ? UsesY : 0)
+                         | (maxAbsPosition.Z != 0 ? UsesZ : 0);
             var (px, py, pz) = usedAxes switch
             {
                 UsesY => OrthogonalizeInOrder(x, y, z, 1, 0, 2),
@@ -411,13 +413,12 @@ public static class GlbSceneWriter
             };
             // The correction can push an axis at the float limit past it; then correct the other axes instead.
             if (!FitsFloat(px) || !FitsFloat(py) || !FitsFloat(pz))
-                (px, py, pz) = OrthogonalizeLargestFirst(x, y, z);
-            (x, y, z) = (FitToFloat(px), FitToFloat(py), FitToFloat(pz));
+                (px, py, pz) = FitBasisToFloat(x, y, z, maxAbsPosition);
             // Node matrices are JSON numbers, not binary FLOAT accessors.
             // Keep the existing finite float range, but do not discard placement precision.
-            return Numbers(MatrixComponent(x.X), MatrixComponent(x.Y), MatrixComponent(x.Z), 0,
-                MatrixComponent(y.X), MatrixComponent(y.Y), MatrixComponent(y.Z), 0,
-                MatrixComponent(z.X), MatrixComponent(z.Y), MatrixComponent(z.Z), 0,
+            return Numbers(MatrixComponent(px.X), MatrixComponent(px.Y), MatrixComponent(px.Z), 0,
+                MatrixComponent(py.X), MatrixComponent(py.Y), MatrixComponent(py.Z), 0,
+                MatrixComponent(pz.X), MatrixComponent(pz.Y), MatrixComponent(pz.Z), 0,
                 MatrixComponent(t.X), MatrixComponent(t.Y), MatrixComponent(t.Z), 1);
         }
 
@@ -439,16 +440,40 @@ public static class GlbSceneWriter
             return (axes[0], axes[1], axes[2]);
         }
 
-        // The same projection starting from the axis nearest the float limit, which is then written as
-        // supplied while the smaller axes, which have room to move, take the correction.
-        private static (Vector3d X, Vector3d Y, Vector3d Z) OrthogonalizeLargestFirst(Vector3d x, Vector3d y, Vector3d z)
+        private static (Vector3d X, Vector3d Y, Vector3d Z) FitBasisToFloat(
+            Vector3d x, Vector3d y, Vector3d z, Vector3d maxAbsPosition)
         {
             Vector3d[] axes = [x, y, z];
+            // Try anchoring the axis nearest the limit first, as smaller axes usually have room to move.
             int[] order = [.. Enumerable.Range(0, 3).OrderByDescending(i => MaxComponent(axes[i]))];
-            (axes[order[0]], axes[order[1]], axes[order[2]]) =
-                Orthogonalize(axes[order[0]], axes[order[1]], axes[order[2]]);
-            return (axes[0], axes[1], axes[2]);
+            var largestFirst = OrthogonalizeInOrder(x, y, z, order[0], order[1], order[2]);
+            if (FitsBasis(largestFirst)) return largestFirst;
+
+            // Restart from the original columns for each order before changing any scale to fit.
+            var best = largestFirst;
+            double bestError = double.PositiveInfinity;
+            for (int first = 0; first < 3; first++)
+            {
+                for (int second = 0; second < 3; second++)
+                {
+                    if (first == second || (first == order[0] && second == order[1])) continue;
+                    var basis = OrthogonalizeInOrder(x, y, z, first, second, 3 - first - second);
+                    if (!FitsBasis(basis)) continue;
+                    // Bound the displacement of any written vertex, not just the change to the basis.
+                    double error = MaxComponent(basis.X - x) * maxAbsPosition.X
+                                 + MaxComponent(basis.Y - y) * maxAbsPosition.Y
+                                 + MaxComponent(basis.Z - z) * maxAbsPosition.Z;
+                    if (error >= bestError) continue;
+                    best = basis;
+                    bestError = error;
+                }
+            }
+
+            return (FitToFloat(best.X), FitToFloat(best.Y), FitToFloat(best.Z));
         }
+
+        private static bool FitsBasis((Vector3d X, Vector3d Y, Vector3d Z) basis) =>
+            FitsFloat(basis.X) && FitsFloat(basis.Y) && FitsFloat(basis.Z);
 
         // With two axes at the float limit no order may fit. Shortening a whole axis keeps it orthogonal,
         // and here changes its length by less than float precision.
@@ -525,6 +550,6 @@ public static class GlbSceneWriter
 
         private static JsonArray Numbers(params double[] values) => new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
 
-        private readonly record struct GeometryBuffer(int Position, int? Normal, int? Indices, int UsedAxes);
+        private readonly record struct GeometryBuffer(int Position, int? Normal, int? Indices, Vector3d MaxAbsPosition);
     }
 }
