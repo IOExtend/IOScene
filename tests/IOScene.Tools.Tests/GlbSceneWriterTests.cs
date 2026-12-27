@@ -99,6 +99,46 @@ public class GlbSceneWriterTests
     }
 
     [Fact]
+    public void Write_RemovesToleratedShearSoNodeDecomposesToRotationAndScale()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        var x = new Vector3d(1, 1, 0);
+        var y = new Vector3d(-1, 1.000000019, 0);
+        var z = Vector3d.UnitZ;
+        var translation = new Vector3d(0, 0, 0);
+        scene.Instances[0].Transform = new(x, y, z, translation);
+
+        byte[] bytes = Export(scene);
+        using var json = ReadJson(bytes, out _);
+        var node = json.RootElement.GetProperty("nodes")[2];
+        var m = node.GetProperty("matrix").EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        Vector3d Column(int i) => new(m[4 * i], m[4 * i + 1], m[4 * i + 2]);
+        var cx = Column(0);
+        var cy = Column(1);
+        var cz = Column(2);
+
+        // Normalized columns must be orthonormal so a TRS decomposition is exact.
+        var rx = cx / cx.Length;
+        var ry = cy / cy.Length;
+        var rz = cz / cz.Length;
+        Assert.True(Math.Abs(Vector3d.Dot(rx, ry)) < 1e-12);
+        Assert.True(Math.Abs(Vector3d.Dot(rx, rz)) < 1e-12);
+        Assert.True(Math.Abs(Vector3d.Dot(ry, rz)) < 1e-12);
+        Assert.True(Math.Abs(Vector3d.Dot(Vector3d.Cross(rx, ry), rz) - 1) < 1e-12);
+
+        // Vertex readback: the written matrix must place (0, 1048576, 0) where the
+        // orthogonalized input basis places it, within a nanometre.
+        var vertex = new Vector3d(0, 1048576, 0);
+        var written = cx * vertex.X + cy * vertex.Y + cz * vertex.Z;
+        var ux = x / x.Length;
+        var orthogonalY = y - ux * Vector3d.Dot(y, ux);
+        var expected = translation + orthogonalY * vertex.Y;
+        Assert.True((written - expected).Length < 1e-9);
+        Assert.True(Math.Abs(Vector3d.Dot(cx, cy)) < 1e-12 * cx.Length * cy.Length);
+    }
+
+    [Fact]
     public void Write_RejectsPlacementBeyondFiniteFloatRange()
     {
         var scene = new SceneDocument();

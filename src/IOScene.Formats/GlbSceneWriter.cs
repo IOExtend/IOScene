@@ -384,6 +384,8 @@ public static class GlbSceneWriter
             var (x, y, z, t) = transform;
             if (!Orthogonal(x, y) || !Orthogonal(y, z) || !Orthogonal(z, x))
                 throw new InvalidDataException("GLB cannot store a sheared instance transform.");
+            // Remove the tolerated residual shear so the written basis decomposes exactly into rotation and scale.
+            (x, y, z) = Orthogonalize(x, y, z);
             // Node matrices are JSON numbers, not binary FLOAT accessors.
             // Keep the existing finite float range, but do not discard placement precision.
             return Numbers(MatrixComponent(x.X), MatrixComponent(x.Y), MatrixComponent(x.Z), 0,
@@ -391,6 +393,21 @@ public static class GlbSceneWriter
                 MatrixComponent(z.X), MatrixComponent(z.Y), MatrixComponent(z.Z), 0,
                 MatrixComponent(t.X), MatrixComponent(t.Y), MatrixComponent(t.Z), 1);
         }
+
+        // Gram-Schmidt: X keeps its direction, Y and Z lose their components along the earlier axes.
+        private static (Vector3d X, Vector3d Y, Vector3d Z) Orthogonalize(Vector3d x, Vector3d y, Vector3d z)
+        {
+            var ux = Unit(x);
+            y = Remove(y, ux);
+            var uy = Unit(y);
+            z = Remove(Remove(z, ux), uy);
+            return (x, y, z);
+        }
+
+        private static Vector3d Unit(Vector3d v) => v.Length == 0 ? Vector3d.Zero : v / v.Length;
+
+        private static Vector3d Remove(Vector3d v, Vector3d unitAxis) =>
+            unitAxis == Vector3d.Zero ? v : v - unitAxis * Vector3d.Dot(v, unitAxis);
 
         private static bool Orthogonal(Vector3d a, Vector3d b) =>
             a.Length == 0 || b.Length == 0 || Math.Abs(Vector3d.Dot(a / a.Length, b / b.Length)) <= 1e-8;
