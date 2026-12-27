@@ -191,8 +191,7 @@ public static class GlbSceneWriter
             accessor["max"] = Numbers(bounds.Max.X, bounds.Max.Y, bounds.Max.Z);
 
             int? normal = null;
-            if (geometry.Normals is { } normals && (normals.All(value => value != Vector3d.Zero) ||
-                (geometry.Indices.Count > 0 && geometry.Indices.All(index => normals[index] != Vector3d.Zero))))
+            if (geometry.Normals is { } normals && HasRenderableNormals(normals, geometry.Indices))
             {
                 start = binary.BaseStream.Position;
                 foreach (var value in normals) WriteVector(UnitNormal(value));
@@ -224,6 +223,28 @@ public static class GlbSceneWriter
                 while (binary.BaseStream.Position % 4 != 0) binary.Write((byte)0);
             }
             return new(position, normal, indices);
+        }
+
+        private static bool HasRenderableNormals(IReadOnlyList<Vector3d> normals, IReadOnlyList<int> indices)
+        {
+            // Mark zero normals by position while enumerating, so the index scan never uses the
+            // caller's indexer: an arbitrary IReadOnlyList may index in linear time.
+            bool[]? undefined = null;
+            int position = 0;
+            foreach (var value in normals)
+            {
+                if (value == Vector3d.Zero)
+                {
+                    undefined ??= new bool[normals.Count];
+                    undefined[position] = true;
+                }
+                position++;
+            }
+            if (undefined is null) return true;
+            if (indices.Count == 0) return false;
+            foreach (int index in indices)
+                if (undefined[index]) return false;
+            return true;
         }
 
         private static Vector3d UnitNormal(Vector3d normal)

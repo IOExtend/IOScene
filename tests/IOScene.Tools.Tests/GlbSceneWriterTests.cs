@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections;
 using System.Text;
 using System.Text.Json;
 using IOScene.Formats;
@@ -160,6 +161,23 @@ public class GlbSceneWriterTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Write_EnumeratesNormalTableWithoutIndexingWhenUnusedVerticesAreUndefined(bool referenceUndefined)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY, new(1, 1, 0)],
+            referenceUndefined ? [0, 1, 3] : [1, 2, 3]);
+        var normals = new CountingNormalList([Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY]);
+        scene.Geometries[0].Normals = normals;
+
+        using var json = ReadJson(Export(scene), out _);
+        var attributes = json.RootElement.GetProperty("meshes")[0].GetProperty("primitives")[0].GetProperty("attributes");
+        Assert.Equal(!referenceUndefined, attributes.TryGetProperty("NORMAL", out _));
+        Assert.Equal(0, normals.IndexerAccesses);
+    }
+
+    [Theory]
     [InlineData(SceneTopology.Points)]
     [InlineData(SceneTopology.Lines)]
     [InlineData(SceneTopology.Triangles)]
@@ -308,6 +326,24 @@ public class GlbSceneWriterTests
         {
             File.Delete(path);
         }
+    }
+
+    private sealed class CountingNormalList(Vector3d[] normals) : IReadOnlyList<Vector3d>
+    {
+        public int IndexerAccesses { get; private set; }
+        public int Count => normals.Length;
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                IndexerAccesses++;
+                return normals[index];
+            }
+        }
+
+        public IEnumerator<Vector3d> GetEnumerator() => ((IEnumerable<Vector3d>)normals).GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static byte[] Export(SceneDocument scene)
