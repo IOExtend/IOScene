@@ -54,10 +54,10 @@ public static class ObjSceneWriter
         long vertexOffset = 1;
         long uvOffset = 1;
         long normalOffset = 1;
-        // Reuse one bounded buffer for numeric coordinates on standard writers.
+        // Reuse one bounded buffer for numeric records. Nine signed Int64 values plus separators fit in 256 chars.
         // Keep the existing virtual WriteLine(string) call for caller-defined writers.
         bool useSpan = output.GetType() == typeof(StreamWriter) || output.GetType() == typeof(StringWriter);
-        Span<char> coordinates = stackalloc char[128];
+        Span<char> recordBuffer = stackalloc char[256];
         if (materialFileName is not null) output.WriteLine($"mtllib {materialFileName}");
         foreach (var instance in scene.Instances)
         {
@@ -88,7 +88,7 @@ public static class ObjSceneWriter
                 var point = transform.Apply(vertex);
                 if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z))
                     throw new InvalidDataException("An OBJ vertex coordinate is outside the finite range.");
-                WriteVector(output, coordinates, useSpan, "v", point);
+                WriteVector(output, recordBuffer, useSpan, "v", point);
             }
 
             int stride = geometry.Topology switch
@@ -103,8 +103,8 @@ public static class ObjSceneWriter
             if (uvs is not null)
                 foreach (var uv in uvs)
                 {
-                    if (useSpan && coordinates.TryWrite(CultureInfo.InvariantCulture, $"vt {uv.X:R} {uv.Y:R}", out int written))
-                        output.WriteLine(coordinates[..written]);
+                    if (useSpan && recordBuffer.TryWrite(CultureInfo.InvariantCulture, $"vt {uv.X:R} {uv.Y:R}", out int written))
+                        output.WriteLine(recordBuffer[..written]);
                     else
                         output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"vt {uv.X:R} {uv.Y:R}"));
                 }
@@ -118,18 +118,25 @@ public static class ObjSceneWriter
                 ? TransformNormals(sourceNormals, geometry.Indices, transform, mirrored, out normalIndices) : null;
             if (normals is not null)
                 foreach (var normal in normals)
-                    WriteVector(output, coordinates, useSpan, "vn", normal);
+                    WriteVector(output, recordBuffer, useSpan, "vn", normal);
             int count = geometry.Indices.Count == 0 ? geometry.Vertices.Count : geometry.Indices.Count;
             for (int i = 0; i < count; i += stride)
             {
-                var record = stride switch
+                int written;
+                bool formatted = stride switch
                 {
-                    3 when uvs is null && normals is null => string.Create(CultureInfo.InvariantCulture, $"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
-                    3 => FaceRecord(i),
-                    2 => string.Create(CultureInfo.InvariantCulture, $"l {Index(i)} {Index(i + 1)}"),
-                    _ => string.Create(CultureInfo.InvariantCulture, $"p {Index(i)}"),
+                    3 when uvs is null && normals is null => recordBuffer.TryWrite(CultureInfo.InvariantCulture,
+                        $"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}", out written),
+                    3 => TryWriteFaceRecord(i, recordBuffer, out written),
+                    2 => recordBuffer.TryWrite(CultureInfo.InvariantCulture, $"l {Index(i)} {Index(i + 1)}", out written),
+                    _ => recordBuffer.TryWrite(CultureInfo.InvariantCulture, $"p {Index(i)}", out written),
                 };
-                output.WriteLine(record);
+                if (!formatted)
+                    throw new InvalidOperationException("OBJ index record exceeds its bounded buffer.");
+                if (useSpan)
+                    output.WriteLine(recordBuffer[..written]);
+                else
+                    output.WriteLine(new string(recordBuffer[..written]));
             }
             vertexOffset += geometry.Vertices.Count;
             uvOffset += uvs?.Count ?? 0;
@@ -138,7 +145,7 @@ public static class ObjSceneWriter
             int VertexIndex(int index) => geometry.Indices.Count == 0 ? index : geometry.Indices[index];
             long Index(int index) => vertexOffset + VertexIndex(index);
 
-            string FaceRecord(int index)
+            bool TryWriteFaceRecord(int index, Span<char> buffer, out int written)
             {
                 // Format the complete face once rather than allocating a string for each corner.
                 int a = VertexIndex(index);
@@ -146,13 +153,13 @@ public static class ObjSceneWriter
                 int c = VertexIndex(index + (mirrored ? 1 : 2));
                 long pa = vertexOffset + a, pb = vertexOffset + b, pc = vertexOffset + c;
                 if (normals is null)
-                    return string.Create(CultureInfo.InvariantCulture, $"f {pa}/{uvOffset + a} {pb}/{uvOffset + b} {pc}/{uvOffset + c}");
+                    return buffer.TryWrite(CultureInfo.InvariantCulture, $"f {pa}/{uvOffset + a} {pb}/{uvOffset + b} {pc}/{uvOffset + c}", out written);
                 long na = normalOffset + (normalIndices?[a] ?? a);
                 long nb = normalOffset + (normalIndices?[b] ?? b);
                 long nc = normalOffset + (normalIndices?[c] ?? c);
                 return uvs is null
-                    ? string.Create(CultureInfo.InvariantCulture, $"f {pa}//{na} {pb}//{nb} {pc}//{nc}")
-                    : string.Create(CultureInfo.InvariantCulture, $"f {pa}/{uvOffset + a}/{na} {pb}/{uvOffset + b}/{nb} {pc}/{uvOffset + c}/{nc}");
+                    ? buffer.TryWrite(CultureInfo.InvariantCulture, $"f {pa}//{na} {pb}//{nb} {pc}//{nc}", out written)
+                    : buffer.TryWrite(CultureInfo.InvariantCulture, $"f {pa}/{uvOffset + a}/{na} {pb}/{uvOffset + b}/{nb} {pc}/{uvOffset + c}/{nc}", out written);
             }
         }
     }
