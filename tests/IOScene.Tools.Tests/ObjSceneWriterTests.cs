@@ -257,15 +257,64 @@ public class ObjSceneWriterTests
         }
     }
 
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Write_StandardWritersAndStringOverridesKeepIdenticalIndexRecords(string newLine)
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-EG");
+            var scene = new SceneDocument();
+            for (int i = 0; i < 4; i++)
+            {
+                scene.AddMesh($"Panel {i}", [Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY], [0, 2, 3]);
+                if ((i & 1) != 0)
+                    scene.Geometries[i].UVs = [new(0, 0), new(0.25, 0.25), new(1, 0), new(0, 1)];
+                if ((i & 2) != 0)
+                    scene.Geometries[i].Normals = [Vector3d.UnitZ, Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitZ];
+                scene.Instances[i].Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, new(5, 0, 0));
+            }
+            scene.AddMesh("Line", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [2, 0]);
+            scene.Geometries[4].Topology = SceneTopology.Lines;
+            scene.AddMesh("Point", [Vector3d.Zero, Vector3d.UnitZ], [1, 0]);
+            scene.Geometries[5].Topology = SceneTopology.Points;
+            using var expected = new StringOnlyWriter { NewLine = newLine };
+            ObjSceneWriter.Write(scene, expected);
+            Assert.Equal(7, expected.IndexLines);
+            Assert.Equal(["f 1 4 3", "f 5/1 8/4 7/3", "f 9//1 12//3 11//2",
+                "f 13/5/4 16/8/6 15/7/5", "l 19 17", "p 21", "p 20"],
+                expected.ToString().Split(newLine).Where(line => line.StartsWith("f ", StringComparison.Ordinal)
+                    || line.StartsWith("l ", StringComparison.Ordinal) || line.StartsWith("p ", StringComparison.Ordinal)));
+            using var text = new StringWriter { NewLine = newLine };
+            ObjSceneWriter.Write(scene, text);
+            Assert.Equal(expected.ToString(), text.ToString());
+            using var bytes = new MemoryStream();
+            using (var stream = new StreamWriter(bytes, new UTF8Encoding(false), leaveOpen: true) { NewLine = newLine })
+                ObjSceneWriter.Write(scene, stream);
+            Assert.Equal(Encoding.UTF8.GetBytes(expected.ToString()), bytes.ToArray());
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     private sealed class StringOnlyWriter : StringWriter
     {
         public int CoordinateLines { get; private set; }
+
+        public int IndexLines { get; private set; }
 
         public override void WriteLine(string? value)
         {
             if (value is not null && (value.StartsWith("v ", StringComparison.Ordinal)
                 || value.StartsWith("vt ", StringComparison.Ordinal) || value.StartsWith("vn ", StringComparison.Ordinal)))
                 CoordinateLines++;
+            if (value is not null && (value.StartsWith("f ", StringComparison.Ordinal)
+                || value.StartsWith("l ", StringComparison.Ordinal) || value.StartsWith("p ", StringComparison.Ordinal)))
+                IndexLines++;
             base.WriteLine(value);
         }
 
