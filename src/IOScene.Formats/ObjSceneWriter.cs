@@ -54,6 +54,10 @@ public static class ObjSceneWriter
         long vertexOffset = 1;
         long uvOffset = 1;
         long normalOffset = 1;
+        // Reuse one bounded buffer for numeric coordinates on standard writers.
+        // Keep the existing virtual WriteLine(string) call for caller-defined writers.
+        bool useSpan = output.GetType() == typeof(StreamWriter) || output.GetType() == typeof(StringWriter);
+        Span<char> coordinates = stackalloc char[128];
         if (materialFileName is not null) output.WriteLine($"mtllib {materialFileName}");
         foreach (var instance in scene.Instances)
         {
@@ -84,7 +88,7 @@ public static class ObjSceneWriter
                 var point = transform.Apply(vertex);
                 if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z))
                     throw new InvalidDataException("An OBJ vertex coordinate is outside the finite range.");
-                output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"v {point.X:R} {point.Y:R} {point.Z:R}"));
+                WriteVector(output, coordinates, useSpan, "v", point);
             }
 
             int stride = geometry.Topology switch
@@ -98,7 +102,12 @@ public static class ObjSceneWriter
             var uvs = stride == 3 ? geometry.UVs : null;
             if (uvs is not null)
                 foreach (var uv in uvs)
-                    output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"vt {uv.X:R} {uv.Y:R}"));
+                {
+                    if (useSpan && coordinates.TryWrite(CultureInfo.InvariantCulture, $"vt {uv.X:R} {uv.Y:R}", out int written))
+                        output.WriteLine(coordinates[..written]);
+                    else
+                        output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"vt {uv.X:R} {uv.Y:R}"));
+                }
 
             double orientation = stride == 3
                 ? Vector3d.Dot(Vector3d.Cross(ScaleAxis(transform.XAxis), ScaleAxis(transform.YAxis)), ScaleAxis(transform.ZAxis))
@@ -109,7 +118,7 @@ public static class ObjSceneWriter
                 ? TransformNormals(sourceNormals, geometry.Indices, transform, mirrored, out normalIndices) : null;
             if (normals is not null)
                 foreach (var normal in normals)
-                    output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"vn {normal.X:R} {normal.Y:R} {normal.Z:R}"));
+                    WriteVector(output, coordinates, useSpan, "vn", normal);
             int count = geometry.Indices.Count == 0 ? geometry.Vertices.Count : geometry.Indices.Count;
             for (int i = 0; i < count; i += stride)
             {
@@ -146,6 +155,14 @@ public static class ObjSceneWriter
                     : string.Create(CultureInfo.InvariantCulture, $"f {pa}/{uvOffset + a}/{na} {pb}/{uvOffset + b}/{nb} {pc}/{uvOffset + c}/{nc}");
             }
         }
+    }
+
+    private static void WriteVector(TextWriter output, Span<char> buffer, bool useSpan, string prefix, Vector3d vector)
+    {
+        if (useSpan && buffer.TryWrite(CultureInfo.InvariantCulture, $"{prefix} {vector.X:R} {vector.Y:R} {vector.Z:R}", out int written))
+            output.WriteLine(buffer[..written]);
+        else
+            output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{prefix} {vector.X:R} {vector.Y:R} {vector.Z:R}"));
     }
 
     private static List<Vector3d>? TransformNormals(IReadOnlyList<Vector3d> source, IReadOnlyList<int> indices,
