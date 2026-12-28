@@ -128,6 +128,38 @@ public class ObjSceneWriterTests
     }
 
     [Fact]
+    public void Write_KeepsIndependentCornerOffsetsForMirroredIndexedFacesWithUvs()
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("First", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], []);
+        scene.Geometries[0].UVs = [new(0, 0), new(1, 0), new(0, 1)];
+        scene.Geometries[0].Normals = [Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ];
+        scene.AddMesh("Indexed", [Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitX, Vector3d.UnitY], [0, 3, 2]);
+        scene.Geometries[1].UVs = [new(0, 0), new(0.25, 0.25), new(1, 0), new(0, 1)];
+        scene.Geometries[1].Normals = [Vector3d.UnitZ, Vector3d.Zero, Vector3d.UnitZ, Vector3d.UnitZ];
+        scene.Instances[1].Transform = new(-Vector3d.UnitX, Vector3d.UnitY, Vector3d.UnitZ, new(5, 0, 0));
+        scene.Instances.Add(new SceneInstance
+        {
+            ElementId = scene.Instances[1].ElementId, GeometryId = scene.Instances[1].GeometryId,
+            Name = "Unmirrored",
+        });
+
+        using var obj = new StringWriter { NewLine = "\n" };
+        ObjSceneWriter.Write(scene, obj);
+        var records = obj.ToString().Split('\n');
+        Assert.Equal(["f 1/1/1 2/2/2 3/3/3", "f 4/4/4 6/6/5 7/7/6", "f 8/8/7 11/11/9 10/10/8"],
+            records.Where(line => line.StartsWith("f ", StringComparison.Ordinal)));
+        Assert.Equal(9, records.Count(line => line.StartsWith("vn ", StringComparison.Ordinal)));
+        Assert.Equal(11, records.Count(line => line.StartsWith("vt ", StringComparison.Ordinal)));
+        using var data = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+        var imported = ObjSceneReader.Load(data);
+        Assert.Empty(imported.Validate());
+        Assert.Equal([new(5, 0, 0), new(4, 0, 0), new(5, 1, 0)], imported.Geometries[1].Vertices);
+        Assert.Equal([new(0, 0), new(1, 0), new(0, 1)], imported.Geometries[1].UVs);
+        Assert.Equal([Vector3d.UnitZ, Vector3d.UnitZ, Vector3d.UnitZ], imported.Geometries[1].Normals);
+    }
+
+    [Fact]
     public void Write_EmitsLinesPointsAndEffectiveMaterialColours()
     {
         var scene = new SceneDocument();
