@@ -168,6 +168,27 @@ public class ObjSceneWriterTests
     }
 
     [Fact]
+    public void Write_NumericRecordsKeepInvariantRoundTripText()
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+            var scene = new SceneDocument();
+            scene.AddMesh("Point coordinates", [new(123456789.12345679, -0.125, 1e-110), new(1e120, -1e120, double.Epsilon)], []);
+            scene.Geometries[0].Topology = SceneTopology.Points;
+            using var obj = new StringWriter();
+            obj.NewLine = "\n";
+            ObjSceneWriter.Write(scene, obj);
+            Assert.Equal("o Point_coordinates\nv 123456789.12345679 -0.125 1E-110\nv 1E+120 -1E+120 5E-324\np 1\np 2\n", obj.ToString());
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    [Fact]
     public void Save_ExportFailurePreservesAnExistingFile()
     {
         var scene = new SceneDocument();
