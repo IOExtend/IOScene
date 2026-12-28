@@ -116,7 +116,7 @@ public static class ObjSceneWriter
                 var record = stride switch
                 {
                     3 when uvs is null && normals is null => string.Create(CultureInfo.InvariantCulture, $"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
-                    3 => $"f {FaceCorner(i)} {FaceCorner(i + (mirrored ? 2 : 1))} {FaceCorner(i + (mirrored ? 1 : 2))}",
+                    3 => FaceRecord(i),
                     2 => string.Create(CultureInfo.InvariantCulture, $"l {Index(i)} {Index(i + 1)}"),
                     _ => string.Create(CultureInfo.InvariantCulture, $"p {Index(i)}"),
                 };
@@ -129,14 +129,21 @@ public static class ObjSceneWriter
             int VertexIndex(int index) => geometry.Indices.Count == 0 ? index : geometry.Indices[index];
             long Index(int index) => vertexOffset + VertexIndex(index);
 
-            string FaceCorner(int index)
+            string FaceRecord(int index)
             {
-                int vertex = VertexIndex(index);
-                if (normals is null) return string.Create(CultureInfo.InvariantCulture, $"{vertexOffset + vertex}/{uvOffset + vertex}");
-                long normalIndex = normalOffset + (normalIndices?[vertex] ?? vertex);
+                // Format the complete face once rather than allocating a string for each corner.
+                int a = VertexIndex(index);
+                int b = VertexIndex(index + (mirrored ? 2 : 1));
+                int c = VertexIndex(index + (mirrored ? 1 : 2));
+                long pa = vertexOffset + a, pb = vertexOffset + b, pc = vertexOffset + c;
+                if (normals is null)
+                    return string.Create(CultureInfo.InvariantCulture, $"f {pa}/{uvOffset + a} {pb}/{uvOffset + b} {pc}/{uvOffset + c}");
+                long na = normalOffset + (normalIndices?[a] ?? a);
+                long nb = normalOffset + (normalIndices?[b] ?? b);
+                long nc = normalOffset + (normalIndices?[c] ?? c);
                 return uvs is null
-                    ? string.Create(CultureInfo.InvariantCulture, $"{vertexOffset + vertex}//{normalIndex}")
-                    : string.Create(CultureInfo.InvariantCulture, $"{vertexOffset + vertex}/{uvOffset + vertex}/{normalIndex}");
+                    ? string.Create(CultureInfo.InvariantCulture, $"f {pa}//{na} {pb}//{nb} {pc}//{nc}")
+                    : string.Create(CultureInfo.InvariantCulture, $"f {pa}/{uvOffset + a}/{na} {pb}/{uvOffset + b}/{nb} {pc}/{uvOffset + c}/{nc}");
             }
         }
     }
