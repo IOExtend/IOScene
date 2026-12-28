@@ -602,6 +602,53 @@ public class ObjSceneReaderTests
         Assert.Equal(Enumerable.Repeat(Vector3d.UnitZ, count), triangle.Normals);
     }
 
+    [Theory]
+    [InlineData(256, true)]
+    [InlineData(257, false)]
+    public void Load_ConcaveFaceKeepsWindingUpToTheEarClippingLimit(int count, bool clipped)
+    {
+        // The raised corner makes a notch, so a fan over the boundary reverses a triangle.
+        var vertices = Enumerable.Range(0, count)
+            .Select(i => new Vector3d(i, i == 128 ? 30001 : i * i, 0))
+            .ToArray();
+        var obj = new StringBuilder();
+        foreach (var vertex in vertices)
+            obj.AppendLine(FormattableString.Invariant($"v {vertex.X} {vertex.Y} 0"));
+        obj.Append('f');
+        for (int i = 1; i <= count; i++)
+            obj.Append(FormattableString.Invariant($" {i}"));
+        obj.AppendLine();
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+
+        var geometry = Assert.Single(ObjSceneReader.Load(input).Geometries);
+        Assert.Equal(count, geometry.Vertices.Count);
+        if (!clipped)
+        {
+            Assert.Equal(vertices, geometry.Vertices);
+            Assert.Equal(Enumerable.Range(2, count - 2).SelectMany(i => new[] { 0, i - 1, i }), geometry.Indices);
+            return;
+        }
+
+        double area = 0;
+        for (int i = 0; i < geometry.Indices.Count; i += 3)
+        {
+            var a = geometry.Vertices[geometry.Indices[i]];
+            var b = geometry.Vertices[geometry.Indices[i + 1]];
+            var c = geometry.Vertices[geometry.Indices[i + 2]];
+            double triangleArea = Vector3d.Cross(b - a, c - a).Z / 2;
+            Assert.True(triangleArea > 0);
+            area += triangleArea;
+        }
+        double outlineArea = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var a = vertices[i];
+            var b = vertices[(i + 1) % count];
+            outlineArea += (a.X * b.Y - b.X * a.Y) / 2;
+        }
+        Assert.Equal(outlineArea, area, 6);
+    }
+
     [Fact]
     public void Load_RejectsAnUnfinishedPrimitiveContinuation()
     {
