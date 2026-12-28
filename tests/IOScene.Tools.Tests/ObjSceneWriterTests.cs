@@ -220,6 +220,59 @@ public class ObjSceneWriterTests
         }
     }
 
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Write_StandardWritersAndStringOverridesKeepIdenticalCoordinateRecords(string newLine)
+    {
+        var previous = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("fr-FR");
+            var scene = new SceneDocument();
+            scene.AddMesh("Extreme points", [new(double.MaxValue, -double.MaxValue, double.Epsilon),
+                new(1e-120, -0.0, -1e120)], []);
+            scene.Geometries[0].Topology = SceneTopology.Points;
+            scene.AddMesh("Mapped panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+            scene.Geometries[1].UVs = [new(-1e-100, 1e100), new(0.5, -0.0), new(double.Epsilon, -0.25)];
+            scene.Geometries[1].Normals = [new(1, 0, 1), Vector3d.UnitZ, new(0, 1, 1)];
+            scene.Instances[1].Transform = new(new(-2, 0, 0), new(1, 3, 0), new(0, 0, 4), new(10, 20, 30));
+            using var expected = new StringOnlyWriter { NewLine = newLine };
+            ObjSceneWriter.Write(scene, expected);
+            Assert.Contains("v 1.7976931348623157E+308 -1.7976931348623157E+308 5E-324" + newLine, expected.ToString());
+            Assert.Contains("vt -1E-100 1E+100" + newLine, expected.ToString());
+            Assert.Contains("vn ", expected.ToString());
+            Assert.Equal(11, expected.CoordinateLines);
+            using var text = new StringWriter { NewLine = newLine };
+            ObjSceneWriter.Write(scene, text);
+            Assert.Equal(expected.ToString(), text.ToString());
+            using var bytes = new MemoryStream();
+            using (var stream = new StreamWriter(bytes, new UTF8Encoding(false), leaveOpen: true) { NewLine = newLine })
+                ObjSceneWriter.Write(scene, stream);
+            Assert.Equal(Encoding.UTF8.GetBytes(expected.ToString()), bytes.ToArray());
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previous;
+        }
+    }
+
+    private sealed class StringOnlyWriter : StringWriter
+    {
+        public int CoordinateLines { get; private set; }
+
+        public override void WriteLine(string? value)
+        {
+            if (value is not null && (value.StartsWith("v ", StringComparison.Ordinal)
+                || value.StartsWith("vt ", StringComparison.Ordinal) || value.StartsWith("vn ", StringComparison.Ordinal)))
+                CoordinateLines++;
+            base.WriteLine(value);
+        }
+
+        public override void WriteLine(ReadOnlySpan<char> buffer) =>
+            throw new InvalidOperationException("The caller's string overload must be preserved.");
+    }
+
     [Fact]
     public void Save_ExportFailurePreservesAnExistingFile()
     {
