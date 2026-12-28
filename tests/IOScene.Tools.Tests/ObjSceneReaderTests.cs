@@ -576,6 +576,32 @@ public class ObjSceneReaderTests
         });
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(256)]
+    [InlineData(257)]
+    public void Load_WhitespaceAndRelativeCornersKeepAllFanIndices(int count)
+    {
+        var vertices = Enumerable.Range(0, count).Select(i => new Vector3d(i, i * i, 0)).ToArray();
+        var obj = new StringBuilder();
+        foreach (var vertex in vertices)
+            obj.AppendLine(FormattableString.Invariant($"v\t{vertex.X}  {vertex.Y}\t0 # vertex"));
+        for (int i = 0; i < count; i++)
+            obj.AppendLine(FormattableString.Invariant($"vt {i}  \t"));
+        obj.AppendLine("vn\t0 0 2");
+        obj.Append('f');
+        for (int i = 0; i < count; i++)
+            obj.Append(FormattableString.Invariant($"\t{i - count}/{i - count}/-1  "));
+        obj.AppendLine("# face");
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+
+        var triangle = Assert.Single(ObjSceneReader.Load(input).Geometries);
+        Assert.Equal(vertices, triangle.Vertices);
+        Assert.Equal(Enumerable.Range(2, count - 2).SelectMany(i => new[] { 0, i - 1, i }), triangle.Indices);
+        Assert.Equal(Enumerable.Range(0, count).Select(i => new Vector2d(i, 0)), triangle.UVs);
+        Assert.Equal(Enumerable.Repeat(Vector3d.UnitZ, count), triangle.Normals);
+    }
+
     [Fact]
     public void Load_RejectsAnUnfinishedPrimitiveContinuation()
     {
