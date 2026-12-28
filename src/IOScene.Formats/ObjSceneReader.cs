@@ -54,15 +54,13 @@ public static class ObjSceneReader
 
             if (IsGeometryRecord(span, 'v') || WithoutComment(span).TrimEnd().SequenceEqual("v"))
             {
-                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 4 &&
-                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
-                    double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
-                    double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z))
+                var parts = new RecordTokens(ReadContinuedRecord(reader, line));
+                _ = parts.Next();
+                if (TryReadVector(ref parts, out var vertex))
                 {
-                    if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(z))
+                    if (!double.IsFinite(vertex.X) || !double.IsFinite(vertex.Y) || !double.IsFinite(vertex.Z))
                         throw new InvalidDataException("An OBJ vertex coordinate is outside the finite range.");
-                    vertices.Add(new Vector3d(x, y, z));
+                    vertices.Add(vertex);
                 }
                 else
                 {
@@ -73,39 +71,41 @@ public static class ObjSceneReader
             else if (span.StartsWith("vn", StringComparison.Ordinal) &&
                 (IsGeometryRecord(span[1..], 'n') || WithoutComment(span).TrimEnd().SequenceEqual("vn")))
             {
-                var parts = ReadContinuedRecord(reader, line, ignoreUnfinished: true).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = new RecordTokens(ReadContinuedRecord(reader, line, ignoreUnfinished: true));
+                _ = parts.Next();
                 // Keep the index even if the normal is unusable; subsequent vn records retain their indices.
-                normals.Add(parts.Length >= 4 &&
-                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double x) &&
-                    double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double y) &&
-                    double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out double z)
-                    ? NormalizeNormal(new(x, y, z))
+                normals.Add(TryReadVector(ref parts, out var normal)
+                    ? NormalizeNormal(normal)
                     : Vector3d.Zero);
             }
             else if (span.StartsWith("vt", StringComparison.Ordinal) &&
                 (IsGeometryRecord(span[1..], 't') || WithoutComment(span).TrimEnd().SequenceEqual("vt")))
             {
-                var parts = ReadContinuedRecord(reader, line, ignoreUnfinished: true).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = new RecordTokens(ReadContinuedRecord(reader, line, ignoreUnfinished: true));
+                _ = parts.Next();
                 double v = 0;
                 // OBJ permits omission of V (default 0). Keep indices for invalid records.
-                textureCoordinates.Add(parts.Length >= 2 &&
-                    double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double u) &&
-                    (parts.Length == 2 || double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out v)) &&
+                var uToken = parts.Next();
+                var vToken = parts.Next();
+                textureCoordinates.Add(
+                    double.TryParse(uToken, NumberStyles.Float, CultureInfo.InvariantCulture, out double u) &&
+                    (vToken.IsEmpty || double.TryParse(vToken, NumberStyles.Float, CultureInfo.InvariantCulture, out v)) &&
                     double.IsFinite(u) && double.IsFinite(v) ? new Vector2d(u, v) : null);
             }
             else if (IsGeometryRecord(span, 'f'))
             {
-                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 4)
-                    AddFace(parts, vertices, normals.Count, textureCoordinates.Count, meshIndices);
+                var parts = new RecordTokens(ReadContinuedRecord(reader, line));
+                _ = parts.Next();
+                AddFace(parts, vertices, normals.Count, textureCoordinates.Count, meshIndices);
             }
             else if (IsGeometryRecord(span, 'l'))
             {
-                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                var parts = new RecordTokens(ReadContinuedRecord(reader, line));
+                _ = parts.Next();
                 int previous = -1;
-                for (int i = 1; i < parts.Length; i++)
+                while (parts.Next() is { IsEmpty: false } token)
                 {
-                    int current = ParseVertex(parts[i], vertices.Count);
+                    int current = ParseVertex(token, vertices.Count);
                     if (previous >= 0 && current >= 0)
                     {
                         lineIndices.Add(new(previous, -1, -1));
@@ -116,10 +116,11 @@ public static class ObjSceneReader
             }
             else if (IsGeometryRecord(span, 'p'))
             {
-                var parts = ReadContinuedRecord(reader, line).Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-                for (int i = 1; i < parts.Length; i++)
+                var parts = new RecordTokens(ReadContinuedRecord(reader, line));
+                _ = parts.Next();
+                while (parts.Next() is { IsEmpty: false } token)
                 {
-                    int vertex = ParseVertex(parts[i], vertices.Count);
+                    int vertex = ParseVertex(token, vertices.Count);
                     if (vertex >= 0) pointIndices.Add(new(vertex, -1, -1));
                 }
             }
@@ -206,16 +207,32 @@ public static class ObjSceneReader
 
     private readonly record struct ObjCorner(int Vertex, int Normal, int Uv);
 
-    private static void AddFace(string[] parts, List<Vector3d> vertices, int normalCount, int uvCount, List<ObjCorner> indices)
+    private static void AddFace(RecordTokens parts, List<Vector3d> vertices, int normalCount, int uvCount, List<ObjCorner> indices)
     {
-        int count = parts.Length - 1;
-        if (count is > 3 and <= MaxEarClippingVertices)
+        // A triangle needs no second pass or corner buffer.
+        var scan = parts;
+        var firstToken = scan.Next();
+        var secondToken = scan.Next();
+        var thirdToken = scan.Next();
+        if (thirdToken.IsEmpty) return;
+        if (scan.Next().IsEmpty)
+        {
+            AddTriangle(ParseCorner(firstToken, vertices.Count, normalCount, uvCount),
+                ParseCorner(secondToken, vertices.Count, normalCount, uvCount),
+                ParseCorner(thirdToken, vertices.Count, normalCount, uvCount), indices);
+            return;
+        }
+
+        // Only count up to the ear-clipping limit. Larger faces use the linear fan.
+        int count = 4;
+        while (count <= MaxEarClippingVertices && !scan.Next().IsEmpty) count++;
+        if (count <= MaxEarClippingVertices)
         {
             Span<ObjCorner> face = stackalloc ObjCorner[count];
             bool allResolved = true;
             for (int i = 0; i < count; i++)
             {
-                face[i] = ParseCorner(parts[i + 1], vertices.Count, normalCount, uvCount);
+                face[i] = ParseCorner(parts.Next(), vertices.Count, normalCount, uvCount);
                 allResolved &= (uint)face[i].Vertex < (uint)vertices.Count;
             }
 
@@ -226,14 +243,45 @@ public static class ObjSceneReader
             return;
         }
 
-        // The triangle and large-face paths need no face buffer.
-        var first = ParseCorner(parts[1], vertices.Count, normalCount, uvCount);
-        var previous = ParseCorner(parts[2], vertices.Count, normalCount, uvCount);
-        for (int i = 3; i < parts.Length; i++)
+        // The large-face path needs no face buffer.
+        var first = ParseCorner(parts.Next(), vertices.Count, normalCount, uvCount);
+        var previous = ParseCorner(parts.Next(), vertices.Count, normalCount, uvCount);
+        while (parts.Next() is { IsEmpty: false } token)
         {
-            var current = ParseCorner(parts[i], vertices.Count, normalCount, uvCount);
+            var current = ParseCorner(token, vertices.Count, normalCount, uvCount);
             AddTriangle(first, previous, current, indices);
             previous = current;
+        }
+    }
+
+    private static bool TryReadVector(ref RecordTokens parts, out Vector3d vector)
+    {
+        if (double.TryParse(parts.Next(), NumberStyles.Float, CultureInfo.InvariantCulture, out double x)
+            && double.TryParse(parts.Next(), NumberStyles.Float, CultureInfo.InvariantCulture, out double y)
+            && double.TryParse(parts.Next(), NumberStyles.Float, CultureInfo.InvariantCulture, out double z))
+        {
+            vector = new(x, y, z);
+            return true;
+        }
+        vector = default;
+        return false;
+    }
+
+    // OBJ numeric records were split on space and tab only. Keep precisely those
+    // separators and ignore empty fields between them.
+    private ref struct RecordTokens(ReadOnlySpan<char> remaining)
+    {
+        private ReadOnlySpan<char> _remaining = remaining;
+
+        public ReadOnlySpan<char> Next()
+        {
+            while (!_remaining.IsEmpty && _remaining[0] is ' ' or '\t')
+                _remaining = _remaining[1..];
+            int length = _remaining.IndexOfAny(' ', '\t');
+            if (length < 0) length = _remaining.Length;
+            var token = _remaining[..length];
+            _remaining = _remaining[length..];
+            return token;
         }
     }
 
@@ -362,9 +410,8 @@ public static class ObjSceneReader
         return comment < 0 ? line : line[..comment];
     }
 
-    private static ObjCorner ParseCorner(string token, int vertexCount, int normalCount, int uvCount)
+    private static ObjCorner ParseCorner(ReadOnlySpan<char> span, int vertexCount, int normalCount, int uvCount)
     {
-        var span = token.AsSpan();
         int slash = span.IndexOf('/');
         if (slash < 0) return new(ParseIndex(span, vertexCount), -1, -1);
         var fields = span[(slash + 1)..];
@@ -374,10 +421,10 @@ public static class ObjSceneReader
         return new(ParseIndex(span[..slash], vertexCount), normal, uv);
     }
 
-    private static int ParseVertex(string token, int vertexCount)
+    private static int ParseVertex(ReadOnlySpan<char> token, int vertexCount)
     {
         int slash = token.IndexOf('/');
-        return ParseIndex(slash < 0 ? token.AsSpan() : token.AsSpan(0, slash), vertexCount);
+        return ParseIndex(slash < 0 ? token : token[..slash], vertexCount);
     }
 
     private static int ParseIndex(ReadOnlySpan<char> value, int total)
