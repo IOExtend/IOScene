@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace IOScene.Formats;
 
 /// <summary>Writes placed scene geometry as Wavefront OBJ in metres with Z up.</summary>
@@ -66,11 +68,11 @@ public static class ObjSceneWriter
                 var colour = instance.Color ?? (instance.MaterialId is int id ? materialColours![id] : RgbaColor.White);
                 if (!colourNames.TryGetValue(colour, out string? materialName))
                 {
-                    materialName = FormattableString.Invariant($"material_{colourNames.Count + 1}");
+                    materialName = string.Create(CultureInfo.InvariantCulture, $"material_{colourNames.Count + 1}");
                     colourNames.Add(colour, materialName);
                     materials.WriteLine($"newmtl {materialName}");
-                    materials.WriteLine(FormattableString.Invariant($"Kd {colour.R / 255d:R} {colour.G / 255d:R} {colour.B / 255d:R}"));
-                    materials.WriteLine(FormattableString.Invariant($"d {colour.A / 255d:R}"));
+                    materials.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Kd {colour.R / 255d:R} {colour.G / 255d:R} {colour.B / 255d:R}"));
+                    materials.WriteLine(string.Create(CultureInfo.InvariantCulture, $"d {colour.A / 255d:R}"));
                     materials.WriteLine("illum 2");
                 }
                 output.WriteLine($"usemtl {materialName}");
@@ -82,7 +84,7 @@ public static class ObjSceneWriter
                 var point = transform.Apply(vertex);
                 if (!double.IsFinite(point.X) || !double.IsFinite(point.Y) || !double.IsFinite(point.Z))
                     throw new InvalidDataException("An OBJ vertex coordinate is outside the finite range.");
-                output.WriteLine(FormattableString.Invariant($"v {point.X:R} {point.Y:R} {point.Z:R}"));
+                output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"v {point.X:R} {point.Y:R} {point.Z:R}"));
             }
 
             int stride = geometry.Topology switch
@@ -96,7 +98,7 @@ public static class ObjSceneWriter
             var uvs = stride == 3 ? geometry.UVs : null;
             if (uvs is not null)
                 foreach (var uv in uvs)
-                    output.WriteLine(FormattableString.Invariant($"vt {uv.X:R} {uv.Y:R}"));
+                    output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"vt {uv.X:R} {uv.Y:R}"));
 
             double orientation = stride == 3
                 ? Vector3d.Dot(Vector3d.Cross(ScaleAxis(transform.XAxis), ScaleAxis(transform.YAxis)), ScaleAxis(transform.ZAxis))
@@ -107,16 +109,16 @@ public static class ObjSceneWriter
                 ? TransformNormals(sourceNormals, geometry.Indices, transform, mirrored, out normalIndices) : null;
             if (normals is not null)
                 foreach (var normal in normals)
-                    output.WriteLine(FormattableString.Invariant($"vn {normal.X:R} {normal.Y:R} {normal.Z:R}"));
+                    output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"vn {normal.X:R} {normal.Y:R} {normal.Z:R}"));
             int count = geometry.Indices.Count == 0 ? geometry.Vertices.Count : geometry.Indices.Count;
             for (int i = 0; i < count; i += stride)
             {
                 var record = stride switch
                 {
-                    3 when uvs is null && normals is null => FormattableString.Invariant($"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
+                    3 when uvs is null && normals is null => string.Create(CultureInfo.InvariantCulture, $"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}"),
                     3 => $"f {FaceCorner(i)} {FaceCorner(i + (mirrored ? 2 : 1))} {FaceCorner(i + (mirrored ? 1 : 2))}",
-                    2 => FormattableString.Invariant($"l {Index(i)} {Index(i + 1)}"),
-                    _ => FormattableString.Invariant($"p {Index(i)}"),
+                    2 => string.Create(CultureInfo.InvariantCulture, $"l {Index(i)} {Index(i + 1)}"),
+                    _ => string.Create(CultureInfo.InvariantCulture, $"p {Index(i)}"),
                 };
                 output.WriteLine(record);
             }
@@ -130,11 +132,11 @@ public static class ObjSceneWriter
             string FaceCorner(int index)
             {
                 int vertex = VertexIndex(index);
-                if (normals is null) return FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}");
+                if (normals is null) return string.Create(CultureInfo.InvariantCulture, $"{vertexOffset + vertex}/{uvOffset + vertex}");
                 long normalIndex = normalOffset + (normalIndices?[vertex] ?? vertex);
                 return uvs is null
-                    ? FormattableString.Invariant($"{vertexOffset + vertex}//{normalIndex}")
-                    : FormattableString.Invariant($"{vertexOffset + vertex}/{uvOffset + vertex}/{normalIndex}");
+                    ? string.Create(CultureInfo.InvariantCulture, $"{vertexOffset + vertex}//{normalIndex}")
+                    : string.Create(CultureInfo.InvariantCulture, $"{vertexOffset + vertex}/{uvOffset + vertex}/{normalIndex}");
             }
         }
     }
