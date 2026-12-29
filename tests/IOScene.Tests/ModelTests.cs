@@ -54,6 +54,53 @@ public class ModelTests
         Assert.Equal(new BoundingBox3d(new(0, 0, 0), new(10, 2, 5)), doc.ComputeBounds());
     }
 
+    [Theory]
+    [InlineData(SceneTopology.Triangles, false)]
+    [InlineData(SceneTopology.Triangles, true)]
+    [InlineData(SceneTopology.Lines, false)]
+    [InlineData(SceneTopology.Lines, true)]
+    [InlineData(SceneTopology.Points, false)]
+    [InlineData(SceneTopology.Points, true)]
+    public void ComputeBounds_uses_only_referenced_vertices_of_indexed_placements(SceneTopology topology, bool repeated)
+    {
+        Vector3d[] vertices = [new(-2, 1, 0), new(3, -1, 2), new(0, 4, 1), new(1e9, -1e9, 1e9)];
+        int[] indices = topology switch
+        {
+            SceneTopology.Triangles => [2, 0, 1],
+            SceneTopology.Lines => [2, 0],
+            _ => [2, 0, 1],
+        };
+        Vector3d[] used = indices.Select(index => vertices[index]).ToArray();
+        if (repeated) indices = Enumerable.Repeat(indices, 12).SelectMany(x => x).ToArray();
+        var doc = new SceneDocument();
+        doc.AddMesh("Indexed", vertices, indices);
+        doc.Geometries[0].Topology = topology;
+        var transform = new Transform3d(new(-2, 0, 0), new(1, 3, 0), Vector3d.UnitZ, new(10, -7, 5));
+        doc.Instances.Add(new SceneInstance { ElementId = 1, GeometryId = 1, Transform = transform });
+        Assert.Empty(doc.Validate());
+
+        // Independently enumerate the placed primitive corners, not the storage array.
+        var placed = used.Concat(used.Select(transform.Apply)).ToArray();
+        var expected = new BoundingBox3d(
+            new(placed.Min(v => v.X), placed.Min(v => v.Y), placed.Min(v => v.Z)),
+            new(placed.Max(v => v.X), placed.Max(v => v.Y), placed.Max(v => v.Z)));
+        Assert.Equal(expected, doc.ComputeBounds());
+    }
+
+    [Fact]
+    public void ComputeBounds_includes_all_vertices_for_nonindexed_points_and_skips_invalid_references()
+    {
+        var doc = new SceneDocument();
+        doc.AddMesh("Points", [new(-2, 1, 0), new(1e9, -1e9, 1e9)], []);
+        doc.Geometries[0].Topology = SceneTopology.Points;
+        Assert.Equal(new BoundingBox3d(new(-2, -1e9, 0), new(1e9, 1, 1e9)), doc.ComputeBounds());
+
+        doc.Geometries[0].Indices = [0, -1, 99];
+        Assert.Equal(new BoundingBox3d(new(-2, 1, 0), new(-2, 1, 0)), doc.ComputeBounds());
+        doc.Geometries[0].Indices = [-1, 99];
+        Assert.Equal(BoundingBox3d.Empty, doc.ComputeBounds());
+    }
+
     [Fact]
     public void ComputeBounds_of_a_scene_without_placed_geometry_is_empty()
     {
