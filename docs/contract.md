@@ -28,7 +28,8 @@ These never change.
 - An element may have no geometry. Every instance belongs to an element; a producer with anonymous geometry creates
   one element for it.
 - **Empty `Indices` means non-indexed: vertices are consumed in order by topology.** `Validate()` then checks the
-  vertex count against the topology.
+  vertex count against the topology. `ComputeBounds()` encloses vertices used by placed primitives; unused
+  vertices of indexed geometry do not enlarge that box.
 - Scope limit: in-memory lists. Point clouds above a few million points, streaming, tiling and levels of detail are
   outside this model, not "later". Small clouds use `Points`, non-indexed.
 
