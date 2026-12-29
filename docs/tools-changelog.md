@@ -1,5 +1,8 @@
 # IOScene tools changelog
+
 ## [Unreleased]
+
+## [0.1.0-preview.4]
 
 ### Added
 
@@ -13,9 +16,11 @@
 
 - GLB output uses 8- or 16-bit indices when all referenced values fit, reducing the index buffer size.
 - GLB import retains non-indexed points, lines and triangles without generating sequential index arrays.
+- Reduce allocations when importing and exporting OBJ and when importing transformed GLB textures.
 
 ### Fixed
 
+- GLB export retains valid normals on indexed geometry when only unused vertices have undefined normals.
 - Preserve double-precision GLB node matrix values within the finite float32 range, including nearby placements at large site coordinates.
 
 - Start a new default-named OBJ element on an unnamed object or group declaration instead of merging its geometry into the previous element.
