@@ -76,7 +76,9 @@ indexed and non-indexed triangles, lines and points, shared mesh buffers, and pl
 scale or reflection. Index buffers use unsigned 8-bit components when all indices are below 255,
 unsigned 16-bit components when all indices are below 65535, and unsigned 32-bit components otherwise.
 The scene root rotates the metre-based geometry from Z up to glTF Y up. Materials carry linear base colours,
-opacity and PBR factors. PNG and JPEG textures are embedded with their UV repeat scales.
+opacity and PBR factors. Triangle surfaces are double-sided, including surfaces with no authored colour or
+material, which retain the implicit glTF PBR defaults through a shared double-sided material.
+PNG and JPEG textures are embedded with their UV repeat scales.
 The writer uses glTF's default opaque mode for fully opaque materials and uses blending when the tint is
 translucent or a PNG texture may contain transparency.
 

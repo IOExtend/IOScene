@@ -5,6 +5,7 @@
 ### Fixed
 
 - Reject XML-incompatible BCF topic text before writing the archive, rather than leaving a partial archive.
+- Export triangle surfaces without an authored colour or material with a shared double-sided glTF default material. Retain their implicit PBR values and leave materialless lines and points unchanged.
 
 ## [0.1.0-preview.4]
 
