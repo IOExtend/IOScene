@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Reject XML-incompatible BCF topic text before writing the archive, rather than leaving a partial archive.
+
 ## [0.1.0-preview.4]
 
 ### Added
