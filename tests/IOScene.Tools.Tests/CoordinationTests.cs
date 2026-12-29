@@ -145,6 +145,65 @@ public class CoordinationTests
         Assert.Throws<InvalidDataException>(() => SceneDiff.Compare(scene, scene));
     }
 
+    [Theory]
+    [InlineData("test")]
+    [InlineData("clash")]
+    [InlineData("first")]
+    [InlineData("second")]
+    [InlineData("first fallback")]
+    [InlineData("second fallback")]
+    public void Bcf_InvalidTopicTextDoesNotTouchDestination(string field)
+    {
+        var scene = new SceneDocument();
+        var first = scene.AddMesh("Beam", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        var second = scene.AddMesh("Wall", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        var clash = new SceneClashResult { Id = "bad", Name = "Collision", Element1Id = first.Id, Element2Id = second.Id };
+        var test = new SceneClashTest { Name = "Structure", Clashes = [clash] };
+        scene.ClashTests.Add(new() { Name = "Earlier", Clashes = [new() { Id = "good", Name = "Valid" }] });
+        scene.ClashTests.Add(test);
+        const string invalid = "bad\u0001text";
+        switch (field)
+        {
+            case "test": test.Name = invalid; break;
+            case "clash": clash.Name = invalid; break;
+            case "first": clash.Element1Name = invalid; break;
+            case "second": clash.Element2Name = invalid; break;
+            case "first fallback": first.Name = invalid; break;
+            case "second fallback": second.Name = invalid; break;
+        }
+
+        using var output = new MemoryStream();
+        byte[] original = [1, 2, 3, 4];
+        output.Write(original);
+        var error = Record.Exception(() => BcfClashWriter.Write(scene, output, "Author", DateTimeOffset.UnixEpoch));
+
+        Assert.Equal(original, output.ToArray());
+        Assert.Equal(original.Length, output.Position);
+        Assert.IsType<ArgumentException>(error);
+    }
+
+    [Fact]
+    public void Bcf_ValidatesOnlyExportedTextAndPreservesUnicode()
+    {
+        var scene = new SceneDocument();
+        var first = scene.AddMesh("Unused\u0001name", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.ClashTests.Add(new() { Name = "Unused\u0001test" });
+        scene.ClashTests.Add(new()
+        {
+            Name = "结构 & окна",
+            Clashes = [new() { Id = "local", Name = "", Element1Id = first.Id, Element1Name = "梁 😀", Element2Name = "Стена" }],
+        });
+        using var output = new MemoryStream();
+        BcfClashWriter.Write(scene, output, "Автор", DateTimeOffset.UnixEpoch);
+        output.Position = 0;
+        using var zip = new ZipArchive(output, ZipArchiveMode.Read);
+        using var stream = Assert.Single(zip.Entries, entry => entry.Name == "markup.bcf").Open();
+        var topic = XElement.Load(stream).Element("Topic")!;
+        Assert.Equal("结构 & окна", (string?)topic.Element("Title"));
+        Assert.Equal("Автор", (string?)topic.Element("CreationAuthor"));
+        Assert.Contains("梁 😀 / Стена", (string?)topic.Element("Description"));
+    }
+
     [Fact]
     public void Bcf_WritesTopicAndSelectsOnlyKnownIfcComponents()
     {

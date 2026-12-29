@@ -13,6 +13,9 @@ public static class BcfClashWriter
     /// <param name="output">Writable stream.</param>
     /// <param name="author">BCF creation author.</param>
     /// <param name="createdAt">Creation timestamp for the exported topics.</param>
+    /// <exception cref="XmlException">The author contains a character XML cannot represent.</exception>
+    /// <exception cref="ArgumentException">Exported topic text contains a character XML cannot represent.
+    /// This is checked before writing to the output stream.</exception>
     public static void Write(SceneDocument scene, Stream output, string author, DateTimeOffset createdAt)
     {
         ArgumentNullException.ThrowIfNull(scene);
@@ -23,6 +26,19 @@ public static class BcfClashWriter
             throw new InvalidDataException($"Invalid scene ({error.Code}): {error.Message}");
 
         var elements = scene.Elements.ToDictionary(element => element.Id);
+        // Validate all exported text before opening the archive. A later topic must not leave a partial BCF.
+        foreach (var test in scene.ClashTests)
+        {
+            if (test.Clashes.Count == 0) continue;
+            VerifyTopicText(test.Name ?? string.Empty);
+            foreach (var clash in test.Clashes)
+            {
+                if (!string.IsNullOrWhiteSpace(clash.Name)) VerifyTopicText(clash.Name);
+                VerifyTopicText(ElementName(clash.Element1Name, ResolveElement(clash.Element1Id)));
+                VerifyTopicText(ElementName(clash.Element2Name, ResolveElement(clash.Element2Id)));
+            }
+        }
+
         using var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
         WriteXml(zip, "bcf.version", new XElement("Version", new XAttribute("VersionId", "2.1")));
         foreach (var test in scene.ClashTests)
@@ -33,8 +49,8 @@ public static class BcfClashWriter
                 string folder = topicId + "/";
                 zip.CreateEntry(folder, CompressionLevel.NoCompression);
 
-                SceneElement? first = clash.Element1Id is long firstId ? elements[firstId] : null;
-                SceneElement? second = clash.Element2Id is long secondId ? elements[secondId] : null;
+                SceneElement? first = ResolveElement(clash.Element1Id);
+                SceneElement? second = ResolveElement(clash.Element2Id);
                 var topic = new XElement("Topic",
                     new XAttribute("Guid", topicId),
                     new XAttribute("TopicType", "Clash"),
@@ -60,12 +76,30 @@ public static class BcfClashWriter
                 WriteXml(zip, folder + "markup.bcf", markup);
             }
         }
+
+        SceneElement? ResolveElement(long? id) => id is long known ? elements[known] : null;
     }
+
+    private static void VerifyTopicText(string text)
+    {
+        try
+        {
+            XmlConvert.VerifyXmlChars(text);
+        }
+        catch (XmlException error)
+        {
+            // Preserve the exception type previously thrown by the archive's XML writer.
+            throw new ArgumentException(error.Message, error);
+        }
+    }
+
+    private static string ElementName(string? name, SceneElement? element) =>
+        string.IsNullOrEmpty(name) ? element?.Name ?? string.Empty : name;
 
     private static string Describe(SceneClashTest test, SceneClashResult clash, SceneElement? first, SceneElement? second)
     {
-        string a = string.IsNullOrEmpty(clash.Element1Name) ? first?.Name ?? string.Empty : clash.Element1Name;
-        string b = string.IsNullOrEmpty(clash.Element2Name) ? second?.Name ?? string.Empty : clash.Element2Name;
+        string a = ElementName(clash.Element1Name, first);
+        string b = ElementName(clash.Element2Name, second);
         string location = FormattableString.Invariant(
             $"{test.Name}\n{a} / {b}\nPoint (m): {clash.Point.X:R}, {clash.Point.Y:R}, {clash.Point.Z:R}");
         return clash.Distance is double distance

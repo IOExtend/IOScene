@@ -150,7 +150,9 @@ axes. A pair of axes can still cross elsewhere when part of their lengths overla
 
 `BcfClashWriter.Write` writes existing `SceneClashTest` results as [BCF 2.1](https://github.com/buildingSMART/BCF-XML/blob/release_2_1/Documentation/README.md)
 topics. The caller supplies the author and creation timestamp. Components use the scene's IFC GlobalIds. A viewpoint
-with components carries selection and visibility. Camera positions and snapshots are outside this initial exporter.
+with components carries selection and visibility. Before creating the archive, the writer rejects characters that XML
+cannot represent in the author, topic title and description, leaving the destination unchanged for that error.
+Camera positions and snapshots are outside this initial exporter.
 
 ## Build packages locally
 
