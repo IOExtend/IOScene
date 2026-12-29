@@ -148,7 +148,7 @@ public static class GlbSceneWriter
         {
             SceneMaterial? material = instance.MaterialId is { } id ? _materialById[id] : null;
             SceneTexture? texture = material?.TextureId is { } textureId ? _textureById[textureId] : null;
-            int? materialIndex = GetMaterial(instance, material, texture);
+            int? materialIndex = GetMaterial(instance, material, texture, geometry.Topology);
             if (_meshIndices.TryGetValue((geometry.Id, materialIndex), out int mesh)) return mesh;
 
             if (!_geometryBuffers.TryGetValue(geometry.Id, out var buffer))
@@ -302,11 +302,22 @@ public static class GlbSceneWriter
             return index;
         }
 
-        private int? GetMaterial(SceneInstance instance, SceneMaterial? material, SceneTexture? texture)
+        private int? GetMaterial(SceneInstance instance, SceneMaterial? material, SceneTexture? texture, SceneTopology topology)
         {
-            if (material is null && instance.Color is null) return null;
+            bool defaultAppearance = material is null && instance.Color is null;
+            if (defaultAppearance && topology != SceneTopology.Triangles) return null;
             var key = (instance.MaterialId, instance.Color);
             if (_materialIndices.TryGetValue(key, out int index)) return index;
+            if (defaultAppearance)
+            {
+                // A missing glTF material culls back faces. Match authored surface materials
+                // while retaining the implicit glTF colour, opacity and PBR defaults.
+                index = _materials.Count;
+                _materialIndices.Add(key, index);
+                _materials.Add(new JsonObject { ["doubleSided"] = true });
+                return index;
+            }
+
             RgbaColor color = instance.Color ?? material!.Color;
             double roughness = material?.Roughness ?? 0.5;
             double metalness = material?.Metalness ?? 0.1;
