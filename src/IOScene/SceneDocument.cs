@@ -193,8 +193,10 @@ public sealed partial class SceneDocument
         }
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
 
-        // Random access is only guaranteed for these collections; other IReadOnlyList implementations may index linearly.
-        static bool IsFastIndexed(IReadOnlyList<Vector3d> vertices) => vertices is Vector3d[] or List<Vector3d>;
+        // Random access is only guaranteed for an array or an exact List<T>; subclasses and other IReadOnlyList
+        // implementations may reimplement the indexer to walk their elements.
+        static bool IsFastIndexed(IReadOnlyList<Vector3d> vertices) =>
+            vertices is Vector3d[] || vertices.GetType() == typeof(List<Vector3d>);
 
         void Include(Vector3d vertex, Transform3d transform)
         {

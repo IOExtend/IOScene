@@ -135,6 +135,39 @@ public class ModelTests
         Assert.Equal(0, vertices.IndexerReads);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ComputePrimitiveBounds_scans_a_slow_list_subclass_vertex_table_without_indexing(bool dense)
+    {
+        const int vertexCount = 6000;
+        var vertices = new SlowListVertices();
+        for (int i = 0; i < vertexCount; i++) vertices.Add(new Vector3d(i, 0, 0));
+        int[] indices = dense ? Enumerable.Range(0, vertexCount).ToArray() : Enumerable.Range(0, vertexCount).Where(i => i % 100 == 0).ToArray();
+        var doc = new SceneDocument();
+        doc.AddMesh("Slow subclass", vertices, indices);
+        Assert.Empty(doc.Validate());
+
+        int last = dense ? vertexCount - 1 : (vertexCount - 1) / 100 * 100;
+        Assert.Equal(new BoundingBox3d(new(0, 0, 0), new(last, 0, 0)), doc.ComputePrimitiveBounds());
+        Assert.Equal(0, vertices.IndexerReads);
+    }
+
+    // A List<T> subclass can reimplement IReadOnlyList<T> indexing with a linear walk.
+    private sealed class SlowListVertices : List<Vector3d>, IReadOnlyList<Vector3d>
+    {
+        public int IndexerReads { get; private set; }
+
+        Vector3d IReadOnlyList<Vector3d>.this[int index]
+        {
+            get
+            {
+                IndexerReads++;
+                return base[index];
+            }
+        }
+    }
+
     private sealed class SlowVertices(IReadOnlyList<Vector3d> inner) : IReadOnlyList<Vector3d>
     {
         public int IndexerReads { get; private set; }
