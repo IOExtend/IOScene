@@ -135,12 +135,21 @@ public sealed partial class SceneDocument
     }
 
     /// <summary>
-    /// Computes the box around every placed primitive vertex, of every topology. For indexed geometry, only vertices
+    /// Computes the box around every placed vertex, of every topology. Geometries that no instance places do not
+    /// count, and an instance that names a missing geometry is skipped.
+    /// </summary>
+    /// <returns>The bounds in scene coordinates, or <see cref="BoundingBox3d.Empty"/> when nothing is placed.</returns>
+    public BoundingBox3d ComputeBounds() => ComputeSceneBounds(referencedOnly: false);
+
+    /// <summary>
+    /// Computes the box around the placed primitive vertices, of every topology. For indexed geometry, only vertices
     /// named by its indices count; non-indexed geometry uses every vertex. Geometries that no instance places do not
     /// count. Missing geometries and out-of-range vertex references are skipped; use <see cref="Validate"/> to diagnose them.
     /// </summary>
-    /// <returns>The bounds in scene coordinates, or <see cref="BoundingBox3d.Empty"/> when nothing is placed.</returns>
-    public BoundingBox3d ComputeBounds()
+    /// <returns>The bounds in scene coordinates, or <see cref="BoundingBox3d.Empty"/> when no primitive is placed.</returns>
+    public BoundingBox3d ComputePrimitiveBounds() => ComputeSceneBounds(referencedOnly: true);
+
+    private BoundingBox3d ComputeSceneBounds(bool referencedOnly)
     {
         var geometries = new Dictionary<int, SceneGeometry>(Geometries.Count);
         foreach (var geometry in Geometries) geometries.TryAdd(geometry.Id, geometry);
@@ -152,26 +161,29 @@ public sealed partial class SceneDocument
         {
             if (!geometries.TryGetValue(instance.GeometryId, out var geometry)) continue;
             var transform = instance.Transform ?? Transform3d.Identity;
-            if (geometry.Indices.Count != 0 && geometry.Indices.Count <= geometry.Vertices.Count)
+            if (!referencedOnly || geometry.Indices.Count == 0)
             {
-                // Sparse indices cost no more transforms than a full vertex scan.
+                foreach (var vertex in geometry.Vertices)
+                    Include(vertex, transform);
+                continue;
+            }
+
+            if (IsFastIndexed(geometry.Vertices) && geometry.Indices.Count <= geometry.Vertices.Count)
+            {
+                // Sparse indices on a fast-indexed vertex table cost no more transforms than a full vertex scan.
                 foreach (int index in geometry.Indices)
                     if ((uint)index < (uint)geometry.Vertices.Count)
                         Include(geometry.Vertices[index], transform);
                 continue;
             }
 
-            // Dense indexed meshes often reference the same vertex many times. Discover which vertices
-            // are used once per shared geometry, then transform each used vertex only once per placement.
-            BitArray? mask = null;
-            if (geometry.Indices.Count != 0)
+            // Mark used vertices once per shared geometry, then scan the vertex table in order once per
+            // placement. This is also the only path for vertex lists without known constant-time indexing.
+            referenced ??= new();
+            if (!referenced.TryGetValue(geometry.Id, out var mask))
             {
-                referenced ??= new();
-                if (!referenced.TryGetValue(geometry.Id, out mask))
-                {
-                    mask = ReferencedVertices(geometry);
-                    referenced.Add(geometry.Id, mask);
-                }
+                mask = ReferencedVertices(geometry);
+                referenced.Add(geometry.Id, mask);
             }
 
             int vertexIndex = 0;
@@ -180,6 +192,9 @@ public sealed partial class SceneDocument
                     Include(vertex, transform);
         }
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+
+        // Random access is only guaranteed for these collections; other IReadOnlyList implementations may index linearly.
+        static bool IsFastIndexed(IReadOnlyList<Vector3d> vertices) => vertices is Vector3d[] or List<Vector3d>;
 
         void Include(Vector3d vertex, Transform3d transform)
         {

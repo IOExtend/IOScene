@@ -28,8 +28,8 @@ These never change.
 - An element may have no geometry. Every instance belongs to an element; a producer with anonymous geometry creates
   one element for it.
 - **Empty `Indices` means non-indexed: vertices are consumed in order by topology.** `Validate()` then checks the
-  vertex count against the topology. `ComputeBounds()` encloses vertices used by placed primitives; unused
-  vertices of indexed geometry do not enlarge that box.
+  vertex count against the topology. `ComputePrimitiveBounds()` encloses only vertices used by placed primitives;
+  unused vertices of indexed geometry do not enlarge that box.
 - Scope limit: in-memory lists. Point clouds above a few million points, streaming, tiling and levels of detail are
   outside this model, not "later". Small clouds use `Points`, non-indexed.
 
@@ -51,7 +51,8 @@ SceneDocument
   List<SceneViewpoint>    Viewpoints
   List<SceneSchedule>     Schedules     // list, each with ModelId?
   List<SceneClashTest>    ClashTests    // results only
-  BoundingBox3d ComputeBounds()   IReadOnlyList<SceneDiagnostic> Validate()
+  BoundingBox3d ComputeBounds()   BoundingBox3d ComputePrimitiveBounds()
+  IReadOnlyList<SceneDiagnostic> Validate()
   SceneElement AddMesh(name, vertices, indices, color?)   // quick-start helper
 
 SceneModel            // one source file, or one placement of a linked file
@@ -119,6 +120,7 @@ the right member. Each takes the display string; the library never invents one.
 | Lines, points | `Topology` on the geometry, so line work shares instancing (DWG blocks). A consumer that draws only triangles skips the rest and reports it. |
 | Sub-range of a geometry per instance (`IndexStart`, `IndexCount`) | **Never.** It cannot be added later without a break, and it is not needed: measured on 438 real DWG drawings, batching keeps them far under the limits. |
 | Large coordinates | Producers should keep geometry local and put large offsets into the instance transform. This is a recommendation, not an invariant: vertex coordinates may be large, and a consumer rebases them (for example on `ComputeBounds().Center`) before it narrows them to 32-bit floats. |
+| Bounds | `ComputeBounds()` encloses every vertex of placed geometry. `ComputePrimitiveBounds()` encloses only the vertices that placed primitives use: indexed geometry names them by its indices, non-indexed geometry uses every vertex, and invalid indices are skipped. |
 | Curves | No. Producers tessellate with a tolerance option. |
 | Text | Into properties now. A label list is additive later. Never glyph outlines. |
 | Numeric id | `long Id`, scene-local. **Every integer id is between `-(2^53 - 1)` and `2^53 - 1` (9007199254740991)**, so a reader that holds JSON numbers as doubles reads it exactly. `Validate()` reports any other id as `id-range`. |

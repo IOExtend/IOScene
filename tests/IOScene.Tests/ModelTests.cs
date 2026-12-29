@@ -61,7 +61,7 @@ public class ModelTests
     [InlineData(SceneTopology.Lines, true)]
     [InlineData(SceneTopology.Points, false)]
     [InlineData(SceneTopology.Points, true)]
-    public void ComputeBounds_uses_only_referenced_vertices_of_indexed_placements(SceneTopology topology, bool repeated)
+    public void ComputePrimitiveBounds_uses_only_referenced_vertices_of_indexed_placements(SceneTopology topology, bool repeated)
     {
         Vector3d[] vertices = [new(-2, 1, 0), new(3, -1, 2), new(0, 4, 1), new(1e9, -1e9, 1e9)];
         int[] indices = topology switch
@@ -84,21 +84,75 @@ public class ModelTests
         var expected = new BoundingBox3d(
             new(placed.Min(v => v.X), placed.Min(v => v.Y), placed.Min(v => v.Z)),
             new(placed.Max(v => v.X), placed.Max(v => v.Y), placed.Max(v => v.Z)));
-        Assert.Equal(expected, doc.ComputeBounds());
+        Assert.Equal(expected, doc.ComputePrimitiveBounds());
     }
 
     [Fact]
-    public void ComputeBounds_includes_all_vertices_for_nonindexed_points_and_skips_invalid_references()
+    public void ComputeBounds_keeps_enclosing_unused_vertices_of_indexed_geometry()
+    {
+        var doc = new SceneDocument();
+        doc.AddMesh("Indexed", [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0), new(-4e38, 0, 0)], [0, 1, 2]);
+        Assert.Empty(doc.Validate());
+
+        var bounds = doc.ComputeBounds();
+        Assert.Equal(new BoundingBox3d(new(-4e38, 0, 0), new(1, 1, 0)), bounds);
+        Assert.True(double.IsFinite(bounds.Center.X));
+        Assert.Equal(new BoundingBox3d(new(0, 0, 0), new(1, 1, 0)), doc.ComputePrimitiveBounds());
+    }
+
+    [Fact]
+    public void ComputePrimitiveBounds_includes_all_vertices_for_nonindexed_points_and_skips_invalid_references()
     {
         var doc = new SceneDocument();
         doc.AddMesh("Points", [new(-2, 1, 0), new(1e9, -1e9, 1e9)], []);
         doc.Geometries[0].Topology = SceneTopology.Points;
-        Assert.Equal(new BoundingBox3d(new(-2, -1e9, 0), new(1e9, 1, 1e9)), doc.ComputeBounds());
+        var all = new BoundingBox3d(new(-2, -1e9, 0), new(1e9, 1, 1e9));
+        Assert.Equal(all, doc.ComputeBounds());
+        Assert.Equal(all, doc.ComputePrimitiveBounds());
 
         doc.Geometries[0].Indices = [0, -1, 99];
-        Assert.Equal(new BoundingBox3d(new(-2, 1, 0), new(-2, 1, 0)), doc.ComputeBounds());
+        Assert.Equal(all, doc.ComputeBounds());
+        Assert.Equal(new BoundingBox3d(new(-2, 1, 0), new(-2, 1, 0)), doc.ComputePrimitiveBounds());
         doc.Geometries[0].Indices = [-1, 99];
-        Assert.Equal(BoundingBox3d.Empty, doc.ComputeBounds());
+        Assert.Equal(all, doc.ComputeBounds());
+        Assert.Equal(BoundingBox3d.Empty, doc.ComputePrimitiveBounds());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ComputePrimitiveBounds_scans_a_slow_indexed_vertex_table_without_indexing(bool dense)
+    {
+        const int vertexCount = 6000;
+        var vertices = new SlowVertices(Enumerable.Range(0, vertexCount).Select(i => new Vector3d(i, 0, 0)).ToArray());
+        int[] indices = dense ? Enumerable.Range(0, vertexCount).ToArray() : Enumerable.Range(0, vertexCount).Where(i => i % 100 == 0).ToArray();
+        var doc = new SceneDocument();
+        doc.AddMesh("Slow", vertices, indices);
+        Assert.Empty(doc.Validate());
+
+        int last = dense ? vertexCount - 1 : (vertexCount - 1) / 100 * 100;
+        Assert.Equal(new BoundingBox3d(new(0, 0, 0), new(last, 0, 0)), doc.ComputePrimitiveBounds());
+        Assert.Equal(0, vertices.IndexerReads);
+    }
+
+    private sealed class SlowVertices(IReadOnlyList<Vector3d> inner) : IReadOnlyList<Vector3d>
+    {
+        public int IndexerReads { get; private set; }
+
+        public Vector3d this[int index]
+        {
+            get
+            {
+                IndexerReads++;
+                return inner[index];
+            }
+        }
+
+        public int Count => inner.Count;
+
+        public IEnumerator<Vector3d> GetEnumerator() => inner.GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     [Fact]
