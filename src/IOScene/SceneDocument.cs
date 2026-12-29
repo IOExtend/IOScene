@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Text.Json.Serialization;
 
 namespace IOScene;
@@ -134,8 +135,9 @@ public sealed partial class SceneDocument
     }
 
     /// <summary>
-    /// Computes the box around every placed vertex, of every topology. Geometries that no instance places do not
-    /// count, and an instance that names a missing geometry is skipped.
+    /// Computes the box around every placed primitive vertex, of every topology. For indexed geometry, only vertices
+    /// named by its indices count; non-indexed geometry uses every vertex. Geometries that no instance places do not
+    /// count. Missing geometries and out-of-range vertex references are skipped; use <see cref="Validate"/> to diagnose them.
     /// </summary>
     /// <returns>The bounds in scene coordinates, or <see cref="BoundingBox3d.Empty"/> when nothing is placed.</returns>
     public BoundingBox3d ComputeBounds()
@@ -143,20 +145,62 @@ public sealed partial class SceneDocument
         var geometries = new Dictionary<int, SceneGeometry>(Geometries.Count);
         foreach (var geometry in Geometries) geometries.TryAdd(geometry.Id, geometry);
 
+        Dictionary<int, BitArray?>? referenced = null;
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
         double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
         foreach (var instance in Instances)
         {
             if (!geometries.TryGetValue(instance.GeometryId, out var geometry)) continue;
             var transform = instance.Transform ?? Transform3d.Identity;
-            foreach (var vertex in geometry.Vertices)
+            if (geometry.Indices.Count != 0 && geometry.Indices.Count <= geometry.Vertices.Count)
             {
-                var p = transform.Apply(vertex);
-                minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
-                maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+                // Sparse indices cost no more transforms than a full vertex scan.
+                foreach (int index in geometry.Indices)
+                    if ((uint)index < (uint)geometry.Vertices.Count)
+                        Include(geometry.Vertices[index], transform);
+                continue;
             }
+
+            // Dense indexed meshes often reference the same vertex many times. Discover which vertices
+            // are used once per shared geometry, then transform each used vertex only once per placement.
+            BitArray? mask = null;
+            if (geometry.Indices.Count != 0)
+            {
+                referenced ??= new();
+                if (!referenced.TryGetValue(geometry.Id, out mask))
+                {
+                    mask = ReferencedVertices(geometry);
+                    referenced.Add(geometry.Id, mask);
+                }
+            }
+
+            int vertexIndex = 0;
+            foreach (var vertex in geometry.Vertices)
+                if (mask is null || mask[vertexIndex++])
+                    Include(vertex, transform);
         }
         return new BoundingBox3d(new(minX, minY, minZ), new(maxX, maxY, maxZ));
+
+        void Include(Vector3d vertex, Transform3d transform)
+        {
+            var p = transform.Apply(vertex);
+            minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
+            maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+        }
+
+        static BitArray? ReferencedVertices(SceneGeometry geometry)
+        {
+            var mask = new BitArray(geometry.Vertices.Count);
+            int used = 0;
+            foreach (int index in geometry.Indices)
+            {
+                if ((uint)index >= (uint)mask.Length || mask[index]) continue;
+                mask[index] = true;
+                // Most meshes use every stored vertex. Retain no mask for this common case.
+                if (++used == mask.Length) return null;
+            }
+            return mask;
+        }
     }
 
     internal SceneDocument WithElements(List<SceneElement> elements)
