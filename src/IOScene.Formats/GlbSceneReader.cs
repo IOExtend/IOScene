@@ -222,6 +222,9 @@ public static class GlbSceneReader
         var textureBinder = BaseColorTextureBinder.Create(doc, root, materialElements, accessors, bufferViews, binBuffer, quantized);
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
+        // Every retained placement is an instance with its own transform, so the budget counts the whole document.
+        const long maxRetainedPlacements = 256L * 1024 * 1024 / (12 * sizeof(double));
+        long retainedPlacements = 0;
         int? defaultMaterialId = null;
 
         // One element per node occurrence: all primitives of its mesh select, hide and list as one object.
@@ -337,20 +340,35 @@ public static class GlbSceneReader
 
                 ++meshCounter;
                 if (instances is null)
+                {
                     Emit(world.Then(YupToZup));
+                }
                 else
+                {
+                    // Check the batch before storing any of it: each instance is copied once per primitive of the mesh
+                    // (the primitive count is an upper bound, since primitives without geometry emit nothing).
+                    long expanded = (long)instances.Length * primsEl.GetArrayLength();
+                    if (retainedPlacements + expanded > maxRetainedPlacements)
+                        throw new InvalidDataException("GLB instancing exceeds the placement limit for the document.");
                     foreach (var placement in instances)
                         Emit(placement.Then(world).Then(YupToZup));
+                }
 
-                void Emit(Transform3d transform) => doc.Instances.Add(new SceneInstance
+                void Emit(Transform3d transform)
                 {
-                    ElementId = element.Id,
-                    GeometryId = geometryId.Value,
-                    Transform = transform,
-                    MaterialId = matId,
-                    Color = matId is null ? RgbaColor.White : null,
-                    Name = meshName,
-                });
+                    // Backstop for the batch check and for ordinary nodes, which add one placement per primitive.
+                    if (++retainedPlacements > maxRetainedPlacements)
+                        throw new InvalidDataException("GLB instancing exceeds the placement limit for the document.");
+                    doc.Instances.Add(new SceneInstance
+                    {
+                        ElementId = element.Id,
+                        GeometryId = geometryId.Value,
+                        Transform = transform,
+                        MaterialId = matId,
+                        Color = matId is null ? RgbaColor.White : null,
+                        Name = meshName,
+                    });
+                }
             }
         }
 
