@@ -954,21 +954,23 @@ public static class GlbSceneReader
     private static SceneTexture? ReadDataUriTexture(JsonElement image, string uri)
     {
         // GLB images may also be embedded in the JSON. Never resolve an external URI.
-        const string pngPrefix = "data:image/png;base64,";
-        const string jpegPrefix = "data:image/jpeg;base64,";
-        string mime;
-        int prefixLength;
-        if (uri.StartsWith(pngPrefix, StringComparison.OrdinalIgnoreCase))
-            (mime, prefixLength) = ("image/png", pngPrefix.Length);
-        else if (uri.StartsWith(jpegPrefix, StringComparison.OrdinalIgnoreCase))
-            (mime, prefixLength) = ("image/jpeg", jpegPrefix.Length);
-        else return null;
+        const string scheme = "data:";
+        if (!uri.StartsWith(scheme, StringComparison.OrdinalIgnoreCase)) return null;
+        int comma = uri.IndexOf(',');
+        if (comma < 0) return null;
+
+        // RFC 2397 header: media type, optional parameters, then a standalone base64 flag.
+        string[] header = uri[scheme.Length..comma].Split(';');
+        string mime = header[0].ToLowerInvariant();
+        if (mime is not ("image/png" or "image/jpeg") ||
+            !Array.Exists(header, p => p.Equals("base64", StringComparison.OrdinalIgnoreCase)))
+            return null;
 
         if (image.TryGetProperty("mimeType", out var declaredMime) &&
             (declaredMime.ValueKind != JsonValueKind.String || !declaredMime.ValueEquals(mime)))
             return null;
 
-        ReadOnlySpan<char> encoded = uri.AsSpan(prefixLength);
+        ReadOnlySpan<char> encoded = uri.AsSpan(comma + 1);
         // Some producers percent-escape the base64 padding or reserved characters.
         if (encoded.Contains('%')) encoded = Uri.UnescapeDataString(encoded.ToString());
         if (encoded.Length == 0 || encoded.Length % 4 != 0) return null;

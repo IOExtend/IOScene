@@ -98,6 +98,28 @@ public class GlbTextureImportTests
         Assert.All(scene.Geometries, geometry => Assert.NotNull(geometry.UVs));
     }
 
+    [Theory]
+    [InlineData("data:image/png;name=texture.png;base64,", "image/png", Png)]
+    [InlineData("data:image/jpeg;name=texture.jpg;base64,", "image/jpeg", Jpeg)]
+    public void Load_ImportsDataUriWithMediaTypeParameters(string prefix, string mime, string encoded)
+    {
+        byte[] bytes = Convert.FromBase64String(encoded);
+        using var input = RewriteGlb(CreateSource(mime, bytes), root =>
+        {
+            var image = root["images"]![0]!.AsObject();
+            image.Remove("bufferView");
+            image.Remove("mimeType");
+            image["uri"] = prefix + encoded;
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var texture = Assert.Single(scene.Textures);
+        Assert.Equal(mime, texture.MimeType);
+        Assert.Equal(bytes, texture.Data);
+        Assert.All(scene.Materials, m => Assert.Equal(texture.Id, m.TextureId));
+    }
+
     [Fact]
     public void Load_DoesNotBindTexturesToTheImplicitMaterial()
     {
