@@ -979,8 +979,17 @@ public static class GlbSceneReader
         if (length <= 0) return null;
         var bytes = new byte[length];
         if (!Convert.TryFromBase64Chars(encoded, bytes, out int written) || written != length) return null;
+        // The label must describe the bytes; otherwise the texture would be written with the wrong media type.
+        if (!HasImageSignature(bytes, mime)) return null;
         return new SceneTexture { MimeType = mime, Data = bytes };
     }
+
+    private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+
+    private static bool HasImageSignature(byte[] data, string mime) =>
+        mime == "image/png"
+            ? data.AsSpan().StartsWith(PngSignature)
+            : data.Length >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
 
     private static List<int> ReadIndicesAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
         int mode)

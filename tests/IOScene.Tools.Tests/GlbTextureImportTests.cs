@@ -120,6 +120,32 @@ public class GlbTextureImportTests
         Assert.All(scene.Materials, m => Assert.Equal(texture.Id, m.TextureId));
     }
 
+    [Theory]
+    [InlineData("data:image/jpeg;base64," + Png, false)]
+    [InlineData("data:image/jpeg;base64," + Png, true)]
+    [InlineData("data:image/png;base64," + Jpeg, false)]
+    [InlineData("data:image/png;base64," + Jpeg, true)]
+    public void Load_KeepsGeometryUntexturedWhenDataUriLabelDoesNotMatchTheBytes(string uri, bool blend)
+    {
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            var image = root["images"]![0]!.AsObject();
+            image.Remove("bufferView");
+            image.Remove("mimeType");
+            image["uri"] = uri;
+            if (blend)
+                foreach (var material in root["materials"]!.AsArray())
+                    material!.AsObject()["alphaMode"] = "BLEND";
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        Assert.Empty(scene.Textures);
+        Assert.Equal(2, scene.Instances.Count);
+        Assert.All(scene.Materials, material => Assert.Null(material.TextureId));
+        Assert.All(scene.Geometries, geometry => Assert.NotNull(geometry.UVs));
+    }
+
     [Fact]
     public void Load_DoesNotBindTexturesToTheImplicitMaterial()
     {
