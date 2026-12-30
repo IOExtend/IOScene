@@ -345,10 +345,9 @@ public static class GlbSceneReader
                 }
                 else
                 {
-                    // Check the batch before storing any of it: each instance is copied once per primitive of the mesh
-                    // (the primitive count is an upper bound, since primitives without geometry emit nothing).
-                    long expanded = (long)instances.Length * primsEl.GetArrayLength();
-                    if (retainedPlacements + expanded > maxRetainedPlacements)
+                    // Check this primitive's copies before storing any of them. Earlier primitives of the node have
+                    // already counted their copies in retainedPlacements, so charging the whole mesh here would double-count.
+                    if (retainedPlacements + instances.Length > maxRetainedPlacements)
                         throw new InvalidDataException("GLB instancing exceeds the placement limit for the document.");
                     foreach (var placement in instances)
                         Emit(placement.Then(world).Then(YupToZup));
