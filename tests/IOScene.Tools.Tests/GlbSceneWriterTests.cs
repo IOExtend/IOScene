@@ -44,6 +44,47 @@ public class GlbSceneWriterTests
         Assert.Equal(3, BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(binStart + 8)));
     }
 
+    [Fact]
+    public void Write_MateriallessTrianglesUseSharedDoubleSidedGltfDefault()
+    {
+        var scene = new SceneDocument();
+        var panel = scene.AddMesh("Panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.AddMesh("Other panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2]);
+        scene.AddMesh("Colored panel", [Vector3d.Zero, Vector3d.UnitX, Vector3d.UnitY], [0, 1, 2], new RgbaColor(255, 0, 0));
+        scene.AddMesh("Line", [Vector3d.Zero, Vector3d.UnitX], [0, 1]);
+        scene.Geometries[^1].Topology = SceneTopology.Lines;
+        scene.AddMesh("Point", [Vector3d.Zero], [0]);
+        scene.Geometries[^1].Topology = SceneTopology.Points;
+        scene.Instances.Add(new SceneInstance
+        {
+            ElementId = panel.Id,
+            GeometryId = scene.Geometries[0].Id,
+            Transform = new(Vector3d.UnitX, -Vector3d.UnitY, Vector3d.UnitZ, new(0, 2, 0)),
+        });
+
+        using var json = ReadJson(Export(scene), out _);
+        var root = json.RootElement;
+        var materials = root.GetProperty("materials");
+        Assert.Equal(2, materials.GetArrayLength());
+        var meshes = root.GetProperty("meshes");
+        var first = meshes[0].GetProperty("primitives")[0].GetProperty("material").GetInt32();
+        Assert.Equal(first, meshes[1].GetProperty("primitives")[0].GetProperty("material").GetInt32());
+        var fallback = materials[first];
+        Assert.True(fallback.GetProperty("doubleSided").GetBoolean());
+        // Keep the implicit glTF PBR defaults (opaque white, roughness and metalness 1).
+        Assert.Single(fallback.EnumerateObject());
+        var colored = materials[meshes[2].GetProperty("primitives")[0].GetProperty("material").GetInt32()];
+        Assert.True(colored.GetProperty("doubleSided").GetBoolean());
+        Assert.Equal(1, colored.GetProperty("pbrMetallicRoughness").GetProperty("baseColorFactor")[0].GetDouble());
+        Assert.False(meshes[3].GetProperty("primitives")[0].TryGetProperty("material", out _));
+        Assert.False(meshes[4].GetProperty("primitives")[0].TryGetProperty("material", out _));
+        Assert.Equal(5, meshes.GetArrayLength());
+        var nodes = root.GetProperty("nodes");
+        Assert.Equal(2, nodes[1].GetProperty("children").GetArrayLength());
+        Assert.All(nodes[1].GetProperty("children").EnumerateArray(), child =>
+            Assert.Equal(0, nodes[child.GetInt32()].GetProperty("mesh").GetInt32()));
+    }
+
     [Theory]
     [InlineData(1000000.125, 2000000.0625, -3000000.125)]
     [InlineData(16777216.125, -16777216.375, 0.125)]
