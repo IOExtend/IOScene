@@ -701,7 +701,17 @@ public static class GlbSceneReader
                 embeddedImages.Add(source.ImageIndex, sceneTexture);
             }
 
-            if (sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]))
+            bool opaque = false;
+            try
+            {
+                opaque = sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]);
+            }
+            catch (InvalidOperationException)
+            {
+                // The alpha mode cannot be looked up (see ReadEmbeddedTexture), so the image is not bound.
+                sceneTexture = null;
+            }
+            if (opaque && sceneTexture is not null)
             {
                 if (!opaqueImages.TryGetValue(sceneTexture, out var opaqueTexture))
                 {
@@ -927,33 +937,30 @@ public static class GlbSceneReader
         return int.TryParse(integer[..length], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
     }
 
-    // Reads an optional image string. Unpaired surrogate escapes make the text unreadable; the image is
-    // then treated as unavailable instead of failing the whole load.
-    private static bool TryGetImageText(JsonElement value, out string text)
+    // An unpaired surrogate escape makes a property name or a string unreadable: reading such a string throws,
+    // and so can a lookup that meets such a name. The image is then unavailable instead of failing the whole load.
+    private static SceneTexture? ReadEmbeddedTexture(JsonElement image, JsonElement[] views, byte[] data)
     {
-        text = string.Empty;
-        if (value.ValueKind != JsonValueKind.String) return false;
         try
         {
-            text = value.GetString() ?? string.Empty;
-            return true;
+            return ReadImageTexture(image, views, data);
         }
         catch (InvalidOperationException)
         {
-            return false;
+            return null;
         }
     }
 
-    private static SceneTexture? ReadEmbeddedTexture(JsonElement image, JsonElement[] views, byte[] data)
+    private static SceneTexture? ReadImageTexture(JsonElement image, JsonElement[] views, byte[] data)
     {
         if (image.ValueKind != JsonValueKind.Object) return null;
         if (image.TryGetProperty("uri", out var uri))
-            return !image.TryGetProperty("bufferView", out _) && TryGetImageText(uri, out string source)
-                ? ReadDataUriTexture(image, source) : null;
+            return uri.ValueKind == JsonValueKind.String && !image.TryGetProperty("bufferView", out _)
+                ? ReadDataUriTexture(image, uri.GetString()!) : null;
 
         if (!TryGetIndex(image, "bufferView", views.Length, out int viewIndex) ||
-            !image.TryGetProperty("mimeType", out var mime) || !TryGetImageText(mime, out string mimeType) ||
-            mimeType is not ("image/png" or "image/jpeg"))
+            !image.TryGetProperty("mimeType", out var mime) || mime.ValueKind != JsonValueKind.String ||
+            mime.GetString() is not ("image/png" or "image/jpeg"))
             return null;
 
         var view = views[viewIndex];
@@ -965,7 +972,7 @@ public static class GlbSceneReader
             offset < 0 || length <= 0 || (long)offset + length > data.Length)
             return null;
 
-        return new SceneTexture { MimeType = mimeType, Data = data.AsSpan(offset, length).ToArray() };
+        return new SceneTexture { MimeType = mime.GetString()!, Data = data.AsSpan(offset, length).ToArray() };
     }
 
     private static SceneTexture? ReadDataUriTexture(JsonElement image, string uri)
@@ -991,7 +998,7 @@ public static class GlbSceneReader
         if (mime is not ("image/png" or "image/jpeg")) return null;
 
         if (image.TryGetProperty("mimeType", out var declaredMime) &&
-            (!TryGetImageText(declaredMime, out string declared) || declared != mime))
+            (declaredMime.ValueKind != JsonValueKind.String || declaredMime.GetString() != mime))
             return null;
 
         ReadOnlySpan<char> encoded = uri.AsSpan(comma + 1);

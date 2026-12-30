@@ -160,6 +160,68 @@ public class GlbTextureImportTests
     }
 
     [Theory]
+    [InlineData("textures/colour.png", "bufferV", false)]
+    [InlineData("data:image/png;base64," + Png, "bufferV", false)]
+    [InlineData("data:image/png;base64," + Png, "mimeTyp", false)]
+    [InlineData(null, "u", false)]
+    [InlineData(null, "mimeTyp", false)]
+    [InlineData(null, "byteLengt", true)]
+    public void Load_KeepsGeometryUntexturedWhenAnImagePropertyNameCannotBeRead(string? uri, string start, bool onView)
+    {
+        // A lookup throws when it compares a name that begins like its own and ends in a lone surrogate.
+        // The added property comes last, so the lookup meets it before the property it wants.
+        const string marker = "SURROGATE";
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            var image = root["images"]![0]!.AsObject();
+            var owner = onView ? root["bufferViews"]![image["bufferView"]!.GetValue<int>()]!.AsObject() : image;
+            if (uri is not null)
+            {
+                image.Remove("bufferView");
+                image.Remove("mimeType");
+                image["uri"] = uri;
+            }
+            owner[start + marker] = 3;
+        }, json => json.Replace(marker, "\\uD800"));
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        Assert.Empty(scene.Textures);
+        Assert.Equal(2, scene.Instances.Count);
+        Assert.All(scene.Materials, m => Assert.Null(m.TextureId));
+        Assert.All(scene.Geometries, g => Assert.Equal([new(0, 0), new(1, 0), new(0, 1)], g.UVs));
+    }
+
+    [Theory]
+    [InlineData("alphaMod", false)]
+    [InlineData("alphaMode", true)]
+    public void Load_KeepsGeometryUntexturedWhenADataUriImageMeetsAnUnreadableAlphaMode(string text, bool isValue)
+    {
+        // Without a base colour factor, the alpha mode is first looked up when the image is bound.
+        const string marker = "SURROGATE";
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            var image = root["images"]![0]!.AsObject();
+            image.Remove("bufferView");
+            image.Remove("mimeType");
+            image["uri"] = "data:image/png;base64," + Png;
+            foreach (var material in root["materials"]!.AsArray())
+            {
+                material!["pbrMetallicRoughness"]!.AsObject().Remove("baseColorFactor");
+                if (isValue) material[text] = "OPAQU" + marker;
+                else material[text + marker] = 3;
+            }
+        }, json => json.Replace(marker, "\\uD800"));
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        Assert.Empty(scene.Textures);
+        Assert.Equal(2, scene.Instances.Count);
+        Assert.All(scene.Materials, m => Assert.Null(m.TextureId));
+        Assert.All(scene.Geometries, g => Assert.Equal([new(0, 0), new(1, 0), new(0, 1)], g.UVs));
+    }
+
+    [Theory]
     [InlineData("data:image/jpeg;base64," + Png, false)]
     [InlineData("data:image/jpeg;base64," + Png, true)]
     [InlineData("data:image/png;base64," + Jpeg, false)]
