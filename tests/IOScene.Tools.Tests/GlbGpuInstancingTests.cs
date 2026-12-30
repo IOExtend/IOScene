@@ -98,6 +98,68 @@ public class GlbGpuInstancingTests
         Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
     }
 
+    [Fact]
+    public void Load_SparseRotationOverridesDenseBaseForEveryCopy()
+    {
+        // Copy 0 is the identity in both files; copy 1 is a quarter turn about glTF Z, dense or sparse.
+        var dense = GlbSceneReader.Load(SparseRotationFixture(sparse: false));
+        var sparse = GlbSceneReader.Load(SparseRotationFixture(sparse: true));
+        Assert.Empty(sparse.Validate());
+        Assert.Equal(2, sparse.Instances.Count);
+        Assert.Equal(dense.Instances.Count, sparse.Instances.Count);
+        for (int i = 0; i < sparse.Instances.Count; i++)
+        {
+            var expected = dense.Instances[i].Transform!.Value;
+            var actual = sparse.Instances[i].Transform!.Value;
+            Assert.InRange((actual.XAxis - expected.XAxis).Length, 0, 1e-12);
+            Assert.InRange((actual.YAxis - expected.YAxis).Length, 0, 1e-12);
+            Assert.InRange((actual.ZAxis - expected.ZAxis).Length, 0, 1e-12);
+        }
+        // The override must actually rotate the second copy, not just match a fixture that also left it unrotated.
+        Assert.InRange((sparse.Instances[1].Transform!.Value.XAxis - Vector3d.UnitZ).Length, 0, 1e-4);
+    }
+
+    private static MemoryStream SparseRotationFixture(bool sparse)
+    {
+        string rotationAccessor = sparse
+            ? """{"bufferView":1,"componentType":5122,"normalized":true,"count":2,"type":"VEC4","sparse":{"count":1,"indices":{"bufferView":2,"componentType":5121},"values":{"bufferView":3}}}"""
+            : """{"bufferView":1,"componentType":5122,"normalized":true,"count":2,"type":"VEC4"}""";
+        string views = sparse
+            ? """{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":16},{"buffer":0,"byteOffset":52,"byteLength":1},{"buffer":0,"byteOffset":56,"byteLength":8}"""
+            : """{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":16}""";
+        string json = $$$$$"""
+            {"asset":{"version":"2.0"},"extensionsRequired":["EXT_mesh_gpu_instancing"],"extensionsUsed":["EXT_mesh_gpu_instancing"],
+             "scenes":[{"nodes":[0]}],
+             "nodes":[{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"ROTATION":1}}}}],
+             "meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0}]}],
+             "buffers":[{"byteLength":64}],
+             "bufferViews":[{{{{{views}}}}}],
+             "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{{{{{rotationAccessor}}}}}]}
+            """;
+        return Glb(json, writer =>
+        {
+            foreach (float value in new float[] { 0, 0, 0, 1, 0, 0, 0, 1, 0 }) writer.Write(value);
+            // Normalized signed shorts: x, y, z, w with 32767 meaning 1.
+            short[] identity = [0, 0, 0, 32767];
+            short[] quarterTurn = [0, 0, 23170, 23170];
+            if (sparse)
+            {
+                // Dense base holds identity twice; the sparse entry replaces index 1 with the quarter turn.
+                foreach (short value in identity) writer.Write(value);
+                foreach (short value in identity) writer.Write(value);
+                writer.Write((byte)1);
+                writer.Write(new byte[3]);
+                foreach (short value in quarterTurn) writer.Write(value);
+            }
+            else
+            {
+                foreach (short value in identity) writer.Write(value);
+                foreach (short value in quarterTurn) writer.Write(value);
+                writer.Write(new byte[12]);
+            }
+        }, 64);
+    }
+
     private static MemoryStream Fixture(int rotationType, bool required, int scaleCount = 2, bool zeroRotation = false)
     {
         int rotationSize = rotationType == 5126 ? 32 : rotationType == 5122 ? 16 : 8;
