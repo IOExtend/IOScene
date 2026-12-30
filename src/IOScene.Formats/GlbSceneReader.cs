@@ -927,16 +927,33 @@ public static class GlbSceneReader
         return int.TryParse(integer[..length], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
     }
 
+    // Reads an optional image string. Unpaired surrogate escapes make the text unreadable; the image is
+    // then treated as unavailable instead of failing the whole load.
+    private static bool TryGetImageText(JsonElement value, out string text)
+    {
+        text = string.Empty;
+        if (value.ValueKind != JsonValueKind.String) return false;
+        try
+        {
+            text = value.GetString() ?? string.Empty;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     private static SceneTexture? ReadEmbeddedTexture(JsonElement image, JsonElement[] views, byte[] data)
     {
         if (image.ValueKind != JsonValueKind.Object) return null;
         if (image.TryGetProperty("uri", out var uri))
-            return !image.TryGetProperty("bufferView", out _) && uri.ValueKind == JsonValueKind.String
-                ? ReadDataUriTexture(image, uri.GetString()!) : null;
+            return !image.TryGetProperty("bufferView", out _) && TryGetImageText(uri, out string source)
+                ? ReadDataUriTexture(image, source) : null;
 
         if (!TryGetIndex(image, "bufferView", views.Length, out int viewIndex) ||
-            !image.TryGetProperty("mimeType", out var mime) || mime.ValueKind != JsonValueKind.String ||
-            mime.GetString() is not ("image/png" or "image/jpeg"))
+            !image.TryGetProperty("mimeType", out var mime) || !TryGetImageText(mime, out string mimeType) ||
+            mimeType is not ("image/png" or "image/jpeg"))
             return null;
 
         var view = views[viewIndex];
@@ -948,7 +965,7 @@ public static class GlbSceneReader
             offset < 0 || length <= 0 || (long)offset + length > data.Length)
             return null;
 
-        return new SceneTexture { MimeType = mime.GetString()!, Data = data.AsSpan(offset, length).ToArray() };
+        return new SceneTexture { MimeType = mimeType, Data = data.AsSpan(offset, length).ToArray() };
     }
 
     private static SceneTexture? ReadDataUriTexture(JsonElement image, string uri)
@@ -959,15 +976,22 @@ public static class GlbSceneReader
         int comma = uri.IndexOf(',');
         if (comma < 0) return null;
 
-        // RFC 2397 header: media type, optional parameters, then a standalone base64 flag.
+        // RFC 2397 header: media type, optional name=value parameters, then a standalone base64 flag last.
         string[] header = uri[scheme.Length..comma].Split(';');
-        string mime = header[0].ToLowerInvariant();
-        if (mime is not ("image/png" or "image/jpeg") ||
-            !Array.Exists(header, p => p.Equals("base64", StringComparison.OrdinalIgnoreCase)))
-            return null;
+        if (header.Length < 2 || !header[^1].Equals("base64", StringComparison.OrdinalIgnoreCase)) return null;
+        for (int i = 1; i < header.Length - 1; i++)
+        {
+            // Each parameter needs a non-empty name and value before the flag.
+            int equals = header[i].IndexOf('=');
+            if (equals <= 0 || equals == header[i].Length - 1) return null;
+        }
+
+        // The media type may be percent-escaped, so decode it before the allowlist check.
+        string mime = Uri.UnescapeDataString(header[0]).ToLowerInvariant();
+        if (mime is not ("image/png" or "image/jpeg")) return null;
 
         if (image.TryGetProperty("mimeType", out var declaredMime) &&
-            (declaredMime.ValueKind != JsonValueKind.String || !declaredMime.ValueEquals(mime)))
+            (!TryGetImageText(declaredMime, out string declared) || declared != mime))
             return null;
 
         ReadOnlySpan<char> encoded = uri.AsSpan(comma + 1);

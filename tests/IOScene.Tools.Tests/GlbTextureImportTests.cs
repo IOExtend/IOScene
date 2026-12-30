@@ -77,6 +77,10 @@ public class GlbTextureImportTests
     [InlineData("data:image/png;base64,invalid!", null)]
     [InlineData("data:image/gif;base64,R0lGODlh", null)]
     [InlineData("data:image/png;base64," + Png, "image/jpeg")]
+    [InlineData("data:image/png;base64;name=texture.png," + Png, null)]
+    [InlineData("data:image/png;name=;base64," + Png, null)]
+    [InlineData("data:image/png;=texture.png;base64," + Png, null)]
+    [InlineData("data:image/png;name;base64," + Png, null)]
     [InlineData("textures/colour.png", null)]
     [InlineData("https://example.invalid/colour.png", null)]
     public void Load_LeavesUnsupportedImageUrisUntextured(string uri, string? mime)
@@ -101,6 +105,8 @@ public class GlbTextureImportTests
     [Theory]
     [InlineData("data:image/png;name=texture.png;base64,", "image/png", Png)]
     [InlineData("data:image/jpeg;name=texture.jpg;base64,", "image/jpeg", Jpeg)]
+    [InlineData("data:image/p%6Eg;name=texture.png;base64,", "image/png", Png)]
+    [InlineData("data:image/p%6Eg;base64,", "image/png", Png)]
     public void Load_ImportsDataUriWithMediaTypeParameters(string prefix, string mime, string encoded)
     {
         byte[] bytes = Convert.FromBase64String(encoded);
@@ -118,6 +124,39 @@ public class GlbTextureImportTests
         Assert.Equal(mime, texture.MimeType);
         Assert.Equal(bytes, texture.Data);
         Assert.All(scene.Materials, m => Assert.Equal(texture.Id, m.TextureId));
+    }
+
+    [Theory]
+    [InlineData("uri")]
+    [InlineData("declaredMimeType")]
+    [InlineData("bufferViewMimeType")]
+    public void Load_KeepsGeometryUntexturedWhenAnImageStringCannotBeRead(string field)
+    {
+        // A lone surrogate written as a JSON escape cannot be read back as text. The marker is replaced
+        // after serialisation, because a lone surrogate in a C# string would be re-encoded as U+FFFD.
+        const string marker = "SURROGATE";
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            var image = root["images"]![0]!.AsObject();
+            if (field == "bufferViewMimeType")
+            {
+                image["mimeType"] = "image/png" + marker;
+                return;
+            }
+            image.Remove("bufferView");
+            image.Remove("mimeType");
+            image["uri"] = field == "uri"
+                ? "data:image/png;name=" + marker + ".png;base64," + Png
+                : "data:image/png;base64," + Png;
+            if (field == "declaredMimeType") image["mimeType"] = "image/png" + marker;
+        }, json => json.Replace(marker, "\\uD800"));
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        Assert.Empty(scene.Textures);
+        Assert.Equal(2, scene.Instances.Count);
+        Assert.All(scene.Materials, m => Assert.Null(m.TextureId));
+        Assert.All(scene.Geometries, g => Assert.Equal([new(0, 0), new(1, 0), new(0, 1)], g.UVs));
     }
 
     [Theory]
@@ -709,12 +748,13 @@ public class GlbTextureImportTests
         return output.ToArray();
     }
 
-    private static MemoryStream RewriteGlb(byte[] glb, Action<JsonObject> edit)
+    private static MemoryStream RewriteGlb(byte[] glb, Action<JsonObject> edit, Func<string, string>? editJson = null)
     {
         int oldJsonLength = BinaryPrimitives.ReadInt32LittleEndian(glb.AsSpan(12));
         var root = JsonNode.Parse(glb.AsSpan(20, oldJsonLength))!.AsObject();
         edit(root);
         string json = root.ToJsonString();
+        if (editJson is not null) json = editJson(json);
         byte[] bytes = Encoding.UTF8.GetBytes(json.PadRight((json.Length + 3) & ~3));
         var rest = glb.AsSpan(20 + oldJsonLength);
         var output = new MemoryStream();
