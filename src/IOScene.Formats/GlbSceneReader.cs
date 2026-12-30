@@ -980,11 +980,15 @@ public static class GlbSceneReader
         // GLB images may also be embedded in the JSON. Never resolve an external URI.
         const string scheme = "data:";
         if (!uri.StartsWith(scheme, StringComparison.OrdinalIgnoreCase)) return null;
-        int comma = uri.IndexOf(',');
+        // Only raw delimiters structure the URI; escaped ones belong to the component values.
+        ReadOnlySpan<char> resource = uri.AsSpan(scheme.Length);
+        int fragment = resource.IndexOf('#');
+        if (fragment >= 0) resource = resource[..fragment];
+        int comma = resource.IndexOf(',');
         if (comma < 0) return null;
 
         // RFC 2397 header: media type, optional name=value parameters, then a standalone base64 flag last.
-        string[] header = uri[scheme.Length..comma].Split(';');
+        string[] header = resource[..comma].ToString().Split(';');
         if (header.Length < 2 || !header[^1].Equals("base64", StringComparison.OrdinalIgnoreCase)) return null;
         for (int i = 1; i < header.Length - 1; i++)
         {
@@ -993,15 +997,18 @@ public static class GlbSceneReader
             if (equals <= 0 || equals == header[i].Length - 1) return null;
         }
 
-        // The media type may be percent-escaped, so decode it before the allowlist check.
-        string mime = Uri.UnescapeDataString(header[0]).ToLowerInvariant();
-        if (mime is not ("image/png" or "image/jpeg")) return null;
+        int slash = header[0].IndexOf('/');
+        if (slash < 0 || !Uri.UnescapeDataString(header[0][..slash]).Equals("image", StringComparison.OrdinalIgnoreCase))
+            return null;
+        string subtype = Uri.UnescapeDataString(header[0][(slash + 1)..]).ToLowerInvariant();
+        if (subtype is not ("png" or "jpeg")) return null;
+        string mime = "image/" + subtype;
 
         if (image.TryGetProperty("mimeType", out var declaredMime) &&
             (declaredMime.ValueKind != JsonValueKind.String || declaredMime.GetString() != mime))
             return null;
 
-        ReadOnlySpan<char> encoded = uri.AsSpan(comma + 1);
+        ReadOnlySpan<char> encoded = resource[(comma + 1)..];
         // Some producers percent-escape the base64 padding or reserved characters.
         if (encoded.Contains('%')) encoded = Uri.UnescapeDataString(encoded.ToString());
         if (encoded.Length == 0 || encoded.Length % 4 != 0) return null;

@@ -81,6 +81,8 @@ public class GlbTextureImportTests
     [InlineData("data:image/png;name=;base64," + Png, null)]
     [InlineData("data:image/png;=texture.png;base64," + Png, null)]
     [InlineData("data:image/png;name;base64," + Png, null)]
+    [InlineData("data:image/png;name=texture#part;base64," + Png, null)]
+    [InlineData("data:image%2Fpng;base64," + Png, null)]
     [InlineData("textures/colour.png", null)]
     [InlineData("https://example.invalid/colour.png", null)]
     public void Load_LeavesUnsupportedImageUrisUntextured(string uri, string? mime)
@@ -104,10 +106,12 @@ public class GlbTextureImportTests
 
     [Theory]
     [InlineData("data:image/png;name=texture.png;base64,", "image/png", Png)]
+    [InlineData("data:image/png;name=texture%23part;base64,", "image/png", Png)]
     [InlineData("data:image/jpeg;name=texture.jpg;base64,", "image/jpeg", Jpeg)]
     [InlineData("data:image/p%6Eg;name=texture.png;base64,", "image/png", Png)]
     [InlineData("data:image/p%6Eg;base64,", "image/png", Png)]
-    public void Load_ImportsDataUriWithMediaTypeParameters(string prefix, string mime, string encoded)
+    [InlineData("data:image/png;base64,", "image/png", Png, "#part,2")]
+    public void Load_ImportsDataUriWithParametersEscapesOrFragment(string prefix, string mime, string encoded, string fragment = "")
     {
         byte[] bytes = Convert.FromBase64String(encoded);
         using var input = RewriteGlb(CreateSource(mime, bytes), root =>
@@ -115,7 +119,7 @@ public class GlbTextureImportTests
             var image = root["images"]![0]!.AsObject();
             image.Remove("bufferView");
             image.Remove("mimeType");
-            image["uri"] = prefix + encoded;
+            image["uri"] = prefix + encoded + fragment;
         });
 
         var scene = GlbSceneReader.Load(input);
