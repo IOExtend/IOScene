@@ -145,7 +145,7 @@ public static class GlbSceneReader
             {
                 if (extension.GetString() == "KHR_mesh_quantization") quantized = true;
                 // The base-colour preview already bakes texture transforms whether or not they are required.
-                else if (extension.GetString() != "KHR_texture_transform")
+                else if (extension.GetString() is not ("KHR_texture_transform" or "EXT_mesh_gpu_instancing"))
                     throw new NotSupportedException($"Required glTF extension is unsupported: {extension.GetString()}.");
             }
         }
@@ -225,7 +225,7 @@ public static class GlbSceneReader
         int? defaultMaterialId = null;
 
         // One element per node occurrence: all primitives of its mesh select, hide and list as one object.
-        void Instantiate(int meshIndex, Transform3d world, string? nodeName)
+        void Instantiate(int meshIndex, Transform3d world, string? nodeName, Transform3d[]? instances = null)
         {
             if (meshIndex < 0 || meshIndex >= meshElements.Length)
             {
@@ -336,11 +336,17 @@ public static class GlbSceneReader
                 }
 
                 ++meshCounter;
-                doc.Instances.Add(new SceneInstance
+                if (instances is null)
+                    Emit(world.Then(YupToZup));
+                else
+                    foreach (var placement in instances)
+                        Emit(placement.Then(world).Then(YupToZup));
+
+                void Emit(Transform3d transform) => doc.Instances.Add(new SceneInstance
                 {
                     ElementId = element.Id,
                     GeometryId = geometryId.Value,
-                    Transform = world.Then(YupToZup),
+                    Transform = transform,
                     MaterialId = matId,
                     Color = matId is null ? RgbaColor.White : null,
                     Name = meshName,
@@ -378,7 +384,11 @@ public static class GlbSceneReader
                     var world = ReadNodeTransform(node).Then(parentWorld);
                     if (node.TryGetProperty("mesh", out var meshProp))
                     {
-                        Instantiate(ReadGltfInt(meshProp, "node.mesh"), world, node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null);
+                        var placements = node.TryGetProperty("extensions", out var extensions) &&
+                            extensions.TryGetProperty("EXT_mesh_gpu_instancing", out var gpu)
+                            ? ReadGpuTransforms(gpu, accessors, bufferViews, binBuffer) : null;
+                        Instantiate(ReadGltfInt(meshProp, "node.mesh"), world,
+                            node.TryGetProperty("name", out var nodeName) ? nodeName.GetString() : null, placements);
                     }
 
                     if (node.TryGetProperty("children", out var children))
@@ -496,15 +506,103 @@ public static class GlbSceneReader
         var r = ReadVector(node, "rotation", 4, [0, 0, 0, 1]);
         var s = ReadVector(node, "scale", 3, [1, 1, 1]);
 
-        double len = Math.Sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3]);
+        return ComposeTrs(new(t[0], t[1], t[2]), (r[0], r[1], r[2], r[3]), new(s[0], s[1], s[2]));
+    }
+
+    private static Transform3d ComposeTrs(Vector3d translation, (double X, double Y, double Z, double W) rotation, Vector3d scale)
+    {
+        double len = Math.Sqrt(rotation.X * rotation.X + rotation.Y * rotation.Y + rotation.Z * rotation.Z + rotation.W * rotation.W);
         if (len < 1e-12) throw new InvalidDataException("glTF node rotation quaternion has zero length.");
-        double x = r[0] / len, y = r[1] / len, z = r[2] / len, w = r[3] / len;
+        double x = rotation.X / len, y = rotation.Y / len, z = rotation.Z / len, w = rotation.W / len;
 
         return new Transform3d(
-            new Vector3d(1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)) * s[0],
-            new Vector3d(2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)) * s[1],
-            new Vector3d(2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)) * s[2],
-            new Vector3d(t[0], t[1], t[2]));
+            new Vector3d(1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)) * scale.X,
+            new Vector3d(2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)) * scale.Y,
+            new Vector3d(2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)) * scale.Z,
+            translation);
+    }
+
+    private static Transform3d[] ReadGpuTransforms(JsonElement extension, JsonElement[] accessors, JsonElement[] views, byte[] data)
+    {
+        int count = 0;
+        int translation = -1, rotation = -1, scale = -1;
+        foreach (var attribute in extension.GetProperty("attributes").EnumerateObject())
+        {
+            int index = ReadGltfInt(attribute.Value, "instance attribute accessor");
+            if ((uint)index >= accessors.Length) throw new InvalidDataException("A GLB instance attribute accessor is missing.");
+            int n = ReadGltfInt(accessors[index].GetProperty("count"), "count");
+            // Each decoded affine placement uses twelve doubles, even with an implicit accessor base.
+            if (n <= 0 || n > 256 * 1024 * 1024 / (12 * sizeof(double)))
+                throw new InvalidDataException("GLB instance count exceeds the decoded size limit.");
+            if (count != 0 && n != count)
+                throw new InvalidDataException("GLB instance attribute counts differ.");
+            count = n;
+            switch (attribute.Name)
+            {
+                case "TRANSLATION": translation = index; break;
+                case "ROTATION": rotation = index; break;
+                case "SCALE": scale = index; break;
+                default:
+                    if (!attribute.Name.StartsWith('_'))
+                        throw new NotSupportedException("GLB instance attribute is unsupported.");
+                    break; // Application-specific data has no IOScene channel.
+            }
+        }
+        if (count == 0) throw new InvalidDataException("GLB instancing has no attributes.");
+
+        var translations = ReadFloatVectors(translation);
+        var scales = ReadFloatVectors(scale);
+        var rotations = rotation < 0 ? null : ReadInstanceRotations(rotation, accessors, views, data, count);
+        var transforms = new Transform3d[count];
+        for (int i = 0; i < transforms.Length; i++)
+            transforms[i] = ComposeTrs(translations?[i] ?? Vector3d.Zero, rotations?[i] ?? (0, 0, 0, 1),
+                scales?[i] ?? new Vector3d(1, 1, 1));
+        return transforms;
+
+        List<Vector3d>? ReadFloatVectors(int index)
+        {
+            if (index < 0) return null;
+            var accessor = GetAccessor(accessors, index, "VEC3");
+            if (ReadGltfInt(accessor.GetProperty("componentType"), "componentType") != 5126 ||
+                (accessor.TryGetProperty("normalized", out var normalized) && normalized.GetBoolean()))
+                throw new NotSupportedException("GLB instance translation and scale require float vectors.");
+            return ReadVec3Accessor(index, accessors, views, data, quantized: false, normal: false);
+        }
+    }
+
+    private static (double X, double Y, double Z, double W)[] ReadInstanceRotations(
+        int index, JsonElement[] accessors, JsonElement[] views, byte[] data, int count)
+    {
+        var accessor = GetAccessor(accessors, index, "VEC4");
+        int component = ReadGltfInt(accessor.GetProperty("componentType"), "componentType");
+        bool normalized = accessor.TryGetProperty("normalized", out var norm) && norm.GetBoolean();
+        if (!((component == 5126 && !normalized) || (component is 5120 or 5122 && normalized)))
+            throw new NotSupportedException("GLB instance rotations require float or signed normalized quaternions.");
+        int size = ComponentSize(component);
+        int elementSize = 4 * size;
+        var rotations = new (double, double, double, double)[count];
+        if (accessor.TryGetProperty("bufferView", out _))
+        {
+            var (offset, _, stride) = GetRange(accessor, views, data.Length, elementSize);
+            for (int i = 0; i < count; i++, offset += stride)
+                rotations[i] = ReadRotation(data.AsSpan(offset, elementSize));
+        }
+        if (accessor.TryGetProperty("sparse", out var sparse))
+            foreach (var (vertex, valueOffset) in SparseReplacements(sparse, views, data, count, elementSize))
+                rotations[vertex] = ReadRotation(data.AsSpan(valueOffset, elementSize));
+        return rotations;
+
+        (double, double, double, double) ReadRotation(ReadOnlySpan<byte> bytes)
+        {
+            var result = (ReadAttributeComponent(bytes, component, normalized),
+                ReadAttributeComponent(bytes[size..], component, normalized),
+                ReadAttributeComponent(bytes[(2 * size)..], component, normalized),
+                ReadAttributeComponent(bytes[(3 * size)..], component, normalized));
+            if (!(double.IsFinite(result.Item1) && double.IsFinite(result.Item2) &&
+                  double.IsFinite(result.Item3) && double.IsFinite(result.Item4)))
+                throw new InvalidDataException("A GLB instance rotation is outside the finite range.");
+            return result;
+        }
     }
 
     private static double[] ReadVector(JsonElement node, string name, int length, double[] fallback)
