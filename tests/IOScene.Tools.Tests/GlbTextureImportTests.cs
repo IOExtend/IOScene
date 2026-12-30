@@ -41,6 +41,63 @@ public class GlbTextureImportTests
         Assert.All(scene.Geometries, g => Assert.Equal([new(0, 0), new(1, 0), new(0, 1)], g.UVs));
     }
 
+    [Theory]
+    [InlineData("image/png", Png, false, false)]
+    [InlineData("image/jpeg", Jpeg, true, true)]
+    [InlineData("image/png", TransparentPng, true, false)]
+    public void Load_ImportsDataUriImageAndReexportsItAsAnEmbeddedView(string mime, string encoded, bool declareMime, bool escapePayload)
+    {
+        byte[] bytes = Convert.FromBase64String(encoded);
+        using var input = RewriteGlb(CreateSource(mime, bytes), root =>
+        {
+            var image = root["images"]![0]!.AsObject();
+            image.Remove("bufferView");
+            if (!declareMime) image.Remove("mimeType");
+            image["uri"] = $"data:{mime};base64,{(escapePayload ? Uri.EscapeDataString(encoded) : encoded)}";
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var texture = Assert.Single(scene.Textures);
+        Assert.Equal(mime, texture.MimeType);
+        Assert.Equal(bytes, texture.Data);
+        Assert.All(scene.Materials, material => Assert.Equal(texture.Id, material.TextureId));
+        Assert.All(scene.Geometries, geometry =>
+            Assert.Equal([new(0, 0), new(1, 0), new(0, 1)], geometry.UVs));
+
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        output.Position = 0;
+        var reopened = GlbSceneReader.Load(output);
+        Assert.Equal(bytes, Assert.Single(reopened.Textures).Data);
+    }
+
+    [Theory]
+    [InlineData("data:image/png;base64,", null)]
+    [InlineData("data:image/png;base64,invalid!", null)]
+    [InlineData("data:image/gif;base64,R0lGODlh", null)]
+    [InlineData("data:image/png;base64," + Png, "image/jpeg")]
+    [InlineData("textures/colour.png", null)]
+    [InlineData("https://example.invalid/colour.png", null)]
+    public void Load_LeavesUnsupportedImageUrisUntextured(string uri, string? mime)
+    {
+        using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
+        {
+            var image = root["images"]![0]!.AsObject();
+            image.Remove("bufferView");
+            image.Remove("mimeType");
+            if (mime is not null) image["mimeType"] = mime;
+            image["uri"] = uri;
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        Assert.Empty(scene.Textures);
+        Assert.Equal(2, scene.Instances.Count);
+        Assert.All(scene.Materials, material => Assert.Null(material.TextureId));
+        Assert.All(scene.Geometries, geometry => Assert.NotNull(geometry.UVs));
+    }
+
     [Fact]
     public void Load_DoesNotBindTexturesToTheImplicitMaterial()
     {
@@ -172,13 +229,22 @@ public class GlbTextureImportTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("OPAQUE")]
-    public void Load_PreservesOpaqueAndBlendedMaterialsSharingAnAlphaPng(string? mode)
+    [InlineData(null, false)]
+    [InlineData("OPAQUE", false)]
+    [InlineData(null, true)]
+    [InlineData("OPAQUE", true)]
+    public void Load_PreservesOpaqueAndBlendedMaterialsSharingAnAlphaPng(string? mode, bool dataUri)
     {
         byte[] png = Convert.FromBase64String(TransparentPng);
         using var input = RewriteGlb(CreateSource("image/png", png), root =>
         {
+            if (dataUri)
+            {
+                var image = root["images"]![0]!.AsObject();
+                image.Remove("bufferView");
+                image.Remove("mimeType");
+                image["uri"] = "data:IMAGE/PNG;BASE64," + TransparentPng;
+            }
             var opaque = root["materials"]![0]!.AsObject();
             if (mode is null) opaque.Remove("alphaMode");
             else opaque["alphaMode"] = mode;
