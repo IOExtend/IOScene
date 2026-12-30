@@ -35,7 +35,7 @@ position or normal accessor can expand to at most 256 MiB of scene vectors. Unsi
 support sparse replacements over dense data or implicit zeros. For indices with an implicit base, the decoded list
 and the explicit indices generated for loops, strips or fans share a 256 MiB limit. A JSON-only GLB
 with no buffers can use implicit-zero positions and indices without a binary chunk.
-Base-color textures are imported from embedded PNG or JPEG buffer views when the primitive has the supported UV set referenced by the texture
+Base-color textures are imported from embedded PNG or JPEG buffer views or base64 image data URIs when the primitive has the supported UV set referenced by the texture
 and the sampler repeats on both axes. Materials referencing the same image share a scene texture when the imported bytes match.
 The base colour defaults to opaque white when the material has no base colour factor or the primitive specifies no material.
 A primitive with no material reference shares a scene material with the glTF default roughness and metallic factors (1 each).
@@ -47,7 +47,7 @@ Texture and per-vertex alpha cutoffs are not evaluated; textured MASK materials 
 Optional or required `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into the selected UV set
 before converting the UV origin. IOScene retains just one set per primitive: the set used by the base-color
 texture, or `TEXCOORD_0` when no supported base-color texture is bound.
-External and data URIs, other maps and clamp/mirror wrapping are not imported.
+External URIs, data URI buffers, other maps and clamp/mirror wrapping are not imported.
 Integer references in the supported scene graph, primitives and accessors may use integral decimals or exponent notation; nonintegral values are not rounded to indices.
 It flattens the node placements into one model and imports all seven core primitive modes: points, lines,
 line loops and strips, triangles, triangle strips and fans. Non-indexed points, separate lines and triangles remain

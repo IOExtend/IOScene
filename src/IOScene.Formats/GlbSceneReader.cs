@@ -701,7 +701,17 @@ public static class GlbSceneReader
                 embeddedImages.Add(source.ImageIndex, sceneTexture);
             }
 
-            if (sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]))
+            bool opaque = false;
+            try
+            {
+                opaque = sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]);
+            }
+            catch (InvalidOperationException)
+            {
+                // The alpha mode cannot be looked up (see ReadEmbeddedTexture), so the image is not bound.
+                sceneTexture = null;
+            }
+            if (opaque && sceneTexture is not null)
             {
                 if (!opaqueImages.TryGetValue(sceneTexture, out var opaqueTexture))
                 {
@@ -927,10 +937,28 @@ public static class GlbSceneReader
         return int.TryParse(integer[..length], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value);
     }
 
+    // An unpaired surrogate escape makes a property name or a string unreadable: reading such a string throws,
+    // and so can a lookup that meets such a name. The image is then unavailable instead of failing the whole load.
     private static SceneTexture? ReadEmbeddedTexture(JsonElement image, JsonElement[] views, byte[] data)
     {
-        if (image.ValueKind != JsonValueKind.Object || image.TryGetProperty("uri", out _) ||
-            !TryGetIndex(image, "bufferView", views.Length, out int viewIndex) ||
+        try
+        {
+            return ReadImageTexture(image, views, data);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static SceneTexture? ReadImageTexture(JsonElement image, JsonElement[] views, byte[] data)
+    {
+        if (image.ValueKind != JsonValueKind.Object) return null;
+        if (image.TryGetProperty("uri", out var uri))
+            return uri.ValueKind == JsonValueKind.String && !image.TryGetProperty("bufferView", out _)
+                ? ReadDataUriTexture(image, uri.GetString()!) : null;
+
+        if (!TryGetIndex(image, "bufferView", views.Length, out int viewIndex) ||
             !image.TryGetProperty("mimeType", out var mime) || mime.ValueKind != JsonValueKind.String ||
             mime.GetString() is not ("image/png" or "image/jpeg"))
             return null;
@@ -946,6 +974,60 @@ public static class GlbSceneReader
 
         return new SceneTexture { MimeType = mime.GetString()!, Data = data.AsSpan(offset, length).ToArray() };
     }
+
+    private static SceneTexture? ReadDataUriTexture(JsonElement image, string uri)
+    {
+        // GLB images may also be embedded in the JSON. Never resolve an external URI.
+        const string scheme = "data:";
+        if (!uri.StartsWith(scheme, StringComparison.OrdinalIgnoreCase)) return null;
+        // Only raw delimiters structure the URI; escaped ones belong to the component values.
+        ReadOnlySpan<char> resource = uri.AsSpan(scheme.Length);
+        int fragment = resource.IndexOf('#');
+        if (fragment >= 0) resource = resource[..fragment];
+        int comma = resource.IndexOf(',');
+        if (comma < 0) return null;
+
+        // RFC 2397 header: media type, optional name=value parameters, then a standalone base64 flag last.
+        string[] header = resource[..comma].ToString().Split(';');
+        if (header.Length < 2 || !header[^1].Equals("base64", StringComparison.OrdinalIgnoreCase)) return null;
+        for (int i = 1; i < header.Length - 1; i++)
+        {
+            // Each parameter needs a non-empty name and value before the flag.
+            int equals = header[i].IndexOf('=');
+            if (equals <= 0 || equals == header[i].Length - 1) return null;
+        }
+
+        int slash = header[0].IndexOf('/');
+        if (slash < 0 || !Uri.UnescapeDataString(header[0][..slash]).Equals("image", StringComparison.OrdinalIgnoreCase))
+            return null;
+        string subtype = Uri.UnescapeDataString(header[0][(slash + 1)..]).ToLowerInvariant();
+        if (subtype is not ("png" or "jpeg")) return null;
+        string mime = "image/" + subtype;
+
+        if (image.TryGetProperty("mimeType", out var declaredMime) &&
+            (declaredMime.ValueKind != JsonValueKind.String || declaredMime.GetString() != mime))
+            return null;
+
+        ReadOnlySpan<char> encoded = resource[(comma + 1)..];
+        // Some producers percent-escape the base64 padding or reserved characters.
+        if (encoded.Contains('%')) encoded = Uri.UnescapeDataString(encoded.ToString());
+        if (encoded.Length == 0 || encoded.Length % 4 != 0) return null;
+        int padding = encoded[^1] == '=' ? encoded[^2] == '=' ? 2 : 1 : 0;
+        int length = encoded.Length / 4 * 3 - padding;
+        if (length <= 0) return null;
+        var bytes = new byte[length];
+        if (!Convert.TryFromBase64Chars(encoded, bytes, out int written) || written != length) return null;
+        // The label must describe the bytes; otherwise the texture would be written with the wrong media type.
+        if (!HasImageSignature(bytes, mime)) return null;
+        return new SceneTexture { MimeType = mime, Data = bytes };
+    }
+
+    private static readonly byte[] PngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
+
+    private static bool HasImageSignature(byte[] data, string mime) =>
+        mime == "image/png"
+            ? data.AsSpan().StartsWith(PngSignature)
+            : data.Length >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
 
     private static List<int> ReadIndicesAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
         int mode)
