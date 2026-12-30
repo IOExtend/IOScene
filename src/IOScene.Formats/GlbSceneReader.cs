@@ -929,8 +929,12 @@ public static class GlbSceneReader
 
     private static SceneTexture? ReadEmbeddedTexture(JsonElement image, JsonElement[] views, byte[] data)
     {
-        if (image.ValueKind != JsonValueKind.Object || image.TryGetProperty("uri", out _) ||
-            !TryGetIndex(image, "bufferView", views.Length, out int viewIndex) ||
+        if (image.ValueKind != JsonValueKind.Object) return null;
+        if (image.TryGetProperty("uri", out var uri))
+            return !image.TryGetProperty("bufferView", out _) && uri.ValueKind == JsonValueKind.String
+                ? ReadDataUriTexture(image, uri.GetString()!) : null;
+
+        if (!TryGetIndex(image, "bufferView", views.Length, out int viewIndex) ||
             !image.TryGetProperty("mimeType", out var mime) || mime.ValueKind != JsonValueKind.String ||
             mime.GetString() is not ("image/png" or "image/jpeg"))
             return null;
@@ -945,6 +949,35 @@ public static class GlbSceneReader
             return null;
 
         return new SceneTexture { MimeType = mime.GetString()!, Data = data.AsSpan(offset, length).ToArray() };
+    }
+
+    private static SceneTexture? ReadDataUriTexture(JsonElement image, string uri)
+    {
+        // GLB images may also be embedded in the JSON. Never resolve an external URI.
+        const string pngPrefix = "data:image/png;base64,";
+        const string jpegPrefix = "data:image/jpeg;base64,";
+        string mime;
+        int prefixLength;
+        if (uri.StartsWith(pngPrefix, StringComparison.OrdinalIgnoreCase))
+            (mime, prefixLength) = ("image/png", pngPrefix.Length);
+        else if (uri.StartsWith(jpegPrefix, StringComparison.OrdinalIgnoreCase))
+            (mime, prefixLength) = ("image/jpeg", jpegPrefix.Length);
+        else return null;
+
+        if (image.TryGetProperty("mimeType", out var declaredMime) &&
+            (declaredMime.ValueKind != JsonValueKind.String || !declaredMime.ValueEquals(mime)))
+            return null;
+
+        ReadOnlySpan<char> encoded = uri.AsSpan(prefixLength);
+        // Some producers percent-escape the base64 padding or reserved characters.
+        if (encoded.Contains('%')) encoded = Uri.UnescapeDataString(encoded.ToString());
+        if (encoded.Length == 0 || encoded.Length % 4 != 0) return null;
+        int padding = encoded[^1] == '=' ? encoded[^2] == '=' ? 2 : 1 : 0;
+        int length = encoded.Length / 4 * 3 - padding;
+        if (length <= 0) return null;
+        var bytes = new byte[length];
+        if (!Convert.TryFromBase64Chars(encoded, bytes, out int written) || written != length) return null;
+        return new SceneTexture { MimeType = mime, Data = bytes };
     }
 
     private static List<int> ReadIndicesAccessor(int index, JsonElement[] accessors, JsonElement[] views, byte[] data,
