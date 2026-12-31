@@ -357,8 +357,16 @@ public static class GlbSceneReader
                     if (retainedPlacements + instances.Length > maxRetainedPlacements)
                         throw new InvalidDataException("GLB instancing exceeds the placement limit for the document.");
                     foreach (var placement in instances)
-                        Emit(placement.Then(world).Then(YupToZup));
+                    {
+                        var transform = placement.Then(world).Then(YupToZup);
+                        if (!IsFinite(transform.XAxis) || !IsFinite(transform.YAxis) ||
+                            !IsFinite(transform.ZAxis) || !IsFinite(transform.Translation))
+                            throw new InvalidDataException("GLB GPU instance transform is non-finite after composition.");
+                        Emit(transform);
+                    }
                 }
+
+                static bool IsFinite(Vector3d v) => double.IsFinite(v.X) && double.IsFinite(v.Y) && double.IsFinite(v.Z);
 
                 void Emit(Transform3d transform)
                 {

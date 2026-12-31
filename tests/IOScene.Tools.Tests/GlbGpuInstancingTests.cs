@@ -120,6 +120,48 @@ public class GlbGpuInstancingTests
         Assert.InRange((sparse.Instances[1].Transform!.Value.XAxis - Vector3d.UnitZ).Length, 0, 1e-4);
     }
 
+    [Fact]
+    public void Load_RejectsGpuPlacementWithNonFiniteComposedTransform()
+    {
+        using var input = LargePlacementFixture(200);
+        Assert.Throws<InvalidDataException>(() => GlbSceneReader.Load(input));
+    }
+
+    [Fact]
+    public void Load_PreservesLargeFiniteGpuPlacementThroughSceneJson()
+    {
+        using var input = LargePlacementFixture(100);
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var transform = Assert.Single(scene.Instances).Transform!.Value;
+        var point = Assert.Single(Assert.Single(scene.Geometries).Vertices);
+        Assert.InRange(transform.Apply(point).X / 2.5e307, 1 - 1e-14, 1 + 1e-14);
+        var restored = SceneJson.Read(SceneJson.Write(scene));
+        Assert.Equal(transform, Assert.Single(restored.Instances).Transform);
+    }
+
+    private static MemoryStream LargePlacementFixture(float instanceScale)
+    {
+        // Nine finite node scales compose to about 1e306 before the instance scale is applied.
+        string ancestors = string.Join(',', Enumerable.Range(1, 9).Select(child =>
+            FormattableString.Invariant($$"""{"scale":[1e34,1,1],"children":[{{child}}]}""")));
+        string json = $$$$$"""
+            {"asset":{"version":"2.0"},"extensionsUsed":["EXT_mesh_gpu_instancing"],
+             "scenes":[{"nodes":[0]}],"nodes":[{{{{{ancestors}}}}},
+              {"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"SCALE":1}}}}],
+             "meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0}]}],
+             "buffers":[{"byteLength":24}],
+             "bufferViews":[{"buffer":0,"byteLength":12},{"buffer":0,"byteOffset":12,"byteLength":12}],
+             "accessors":[{"bufferView":0,"componentType":5126,"count":1,"type":"VEC3","min":[0.25,0,0],"max":[0.25,0,0]},
+              {"bufferView":1,"componentType":5126,"count":1,"type":"VEC3"}]}
+            """;
+        return Glb(json, writer =>
+        {
+            writer.Write(0.25f); writer.Write(0f); writer.Write(0f);
+            writer.Write(instanceScale); writer.Write(1f); writer.Write(1f);
+        }, 24);
+    }
+
     // Four copies of the two-primitive mesh, eight placements; an ordinary node adds two.
     private const string InstancedNode =
         """{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"_ID":1}}}}""";
