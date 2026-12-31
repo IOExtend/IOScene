@@ -17,6 +17,9 @@ public static class GlbSceneReader
     private const uint ChunkJson = 0x4E4F534A; // "JSON"
     private const uint ChunkBin = 0x004E4942; // "BIN\0"
 
+    // 256 MiB of affine transforms: GPU instancing can expand a small file into far more placements than it lists.
+    private const long DefaultMaxRetainedPlacements = 256L * 1024 * 1024 / (12 * sizeof(double));
+
     /// <summary>Reads a GLB file into an IOScene document.</summary>
     /// <param name="filePath">Path to the file.</param>
     public static SceneDocument Load(string filePath)
@@ -35,7 +38,9 @@ public static class GlbSceneReader
         return Load(stream, documentTitle, "model", null);
     }
 
-    private static SceneDocument Load(Stream stream, string documentTitle, string modelKey, string? path)
+    // The placement limit is a parameter so that tests can reach it with a small scene.
+    private static SceneDocument Load(Stream stream, string documentTitle, string modelKey, string? path,
+        long maxRetainedPlacements = DefaultMaxRetainedPlacements)
     {
         bool seekable = stream.CanSeek;
         long start = seekable ? stream.Position : 0;
@@ -223,7 +228,6 @@ public static class GlbSceneReader
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
         // Every retained placement is an instance with its own transform, so the budget counts the whole document.
-        const long maxRetainedPlacements = 256L * 1024 * 1024 / (12 * sizeof(double));
         long retainedPlacements = 0;
         int? defaultMaterialId = null;
 

@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using IOScene.Formats;
 
@@ -117,6 +118,49 @@ public class GlbGpuInstancingTests
         }
         // The override must actually rotate the second copy, not just match a fixture that also left it unrotated.
         Assert.InRange((sparse.Instances[1].Transform!.Value.XAxis - Vector3d.UnitZ).Length, 0, 1e-4);
+    }
+
+    // Four copies of the two-primitive mesh, eight placements; an ordinary node adds two.
+    private const string InstancedNode =
+        """{"mesh":0,"extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"_ID":1}}}}""";
+    private const string OrdinaryNode = """{"mesh":0}""";
+
+    [Fact]
+    public void Load_ChargesEachPrimitiveOnlyItsOwnCopiesAgainstThePlacementLimit()
+    {
+        // Charging the whole mesh for the second primitive would exceed the limit.
+        using var input = PlacementFixture(InstancedNode);
+        Assert.Equal(8, LoadWithPlacementLimit(input, 8).Instances.Count);
+    }
+
+    [Theory]
+    [InlineData(InstancedNode, InstancedNode)]
+    [InlineData(InstancedNode, OrdinaryNode)]
+    [InlineData(OrdinaryNode, InstancedNode)]
+    public void Load_RejectsNodesThatTogetherExceedThePlacementLimit(string first, string second)
+    {
+        using var input = PlacementFixture(first, second);
+        Assert.Throws<InvalidDataException>(() => LoadWithPlacementLimit(input, 8));
+    }
+
+    private static SceneDocument LoadWithPlacementLimit(Stream input, long limit)
+    {
+        var load = typeof(GlbSceneReader).GetMethod("Load", BindingFlags.NonPublic | BindingFlags.Static)!;
+        return (SceneDocument)load.Invoke(null, BindingFlags.DoNotWrapExceptions, null,
+            [input, "limit", "model", null, limit], null)!;
+    }
+
+    private static MemoryStream PlacementFixture(params string[] nodes)
+    {
+        string json = $$$$$"""
+            {"asset":{"version":"2.0"},"extensionsUsed":["EXT_mesh_gpu_instancing"],
+             "scenes":[{"nodes":[{{{{{string.Join(',', Enumerable.Range(0, nodes.Length))}}}}}]}],
+             "nodes":[{{{{{string.Join(',', nodes)}}}}}],
+             "meshes":[{"primitives":[{"attributes":{"POSITION":0},"mode":0},{"attributes":{"POSITION":0},"mode":0}]}],
+             "accessors":[{"type":"VEC3","componentType":5126,"count":1,"min":[0,0,0],"max":[0,0,0]},
+              {"type":"SCALAR","componentType":5123,"count":4}]}
+            """;
+        return Glb(json, _ => { }, 0);
     }
 
     private static MemoryStream SparseRotationFixture(bool sparse)
