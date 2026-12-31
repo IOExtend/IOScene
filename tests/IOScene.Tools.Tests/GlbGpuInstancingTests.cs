@@ -143,6 +143,13 @@ public class GlbGpuInstancingTests
         Assert.Throws<InvalidDataException>(() => LoadWithPlacementLimit(input, 8));
     }
 
+    [Fact]
+    public void Load_DoesNotLimitPlacementsWithoutGpuInstancing()
+    {
+        using var input = PlacementFixture(Enumerable.Repeat(OrdinaryNode, 9).ToArray());
+        Assert.Equal(18, LoadWithPlacementLimit(input, 8).Instances.Count);
+    }
+
     private static SceneDocument LoadWithPlacementLimit(Stream input, long limit)
     {
         var load = typeof(GlbSceneReader).GetMethod("Load", BindingFlags.NonPublic | BindingFlags.Static)!;

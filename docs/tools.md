@@ -59,7 +59,9 @@ base-colour texture transforms. The reader also supports optional or required [`
 It expands each mesh node's instance translation, rotation and scale into shared-geometry placements while keeping one
 element for the node. Float translations and scales, float or signed normalized rotations, and sparse accessors are
 supported; omitted channels use the identity transform, custom instance attributes are ignored, and children are not
-replicated. At most 256 MiB of decoded affine transforms per instanced node are accepted, and the retained placements of the whole document, one per primitive copy, are limited to the same 256 MiB.
+replicated. At most 256 MiB of decoded affine transforms per instanced node are accepted. In a document that expands
+GPU instances, all retained placements, one per primitive copy including those of ordinary nodes, are limited to the
+same 256 MiB; a document without GPU instances has no such limit.
 Other required extensions are still rejected; skinning and morph deformation are not
 part of this static preview reader. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. An unnamed object or group declaration starts a new default-named element for subsequent geometry. Vertex, normal, texture-coordinate, face, line, point, object and group records may use OBJ line continuations.

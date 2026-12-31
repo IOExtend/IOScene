@@ -228,7 +228,9 @@ public static class GlbSceneReader
         var geometryIds = new Dictionary<(int Mesh, int Primitive), int?>();
         int meshCounter = 0;
         // Every retained placement is an instance with its own transform, so the budget counts the whole document.
+        // It applies only to documents that expand GPU instances; ordinary nodes alone are never limited.
         long retainedPlacements = 0;
+        bool expandsInstances = false;
         int? defaultMaterialId = null;
 
         // One element per node occurrence: all primitives of its mesh select, hide and list as one object.
@@ -351,6 +353,7 @@ public static class GlbSceneReader
                 {
                     // Check this primitive's copies before storing any of them. Earlier primitives of the node have
                     // already counted their copies in retainedPlacements, so charging the whole mesh here would double-count.
+                    expandsInstances = true;
                     if (retainedPlacements + instances.Length > maxRetainedPlacements)
                         throw new InvalidDataException("GLB instancing exceeds the placement limit for the document.");
                     foreach (var placement in instances)
@@ -359,8 +362,9 @@ public static class GlbSceneReader
 
                 void Emit(Transform3d transform)
                 {
-                    // Backstop for the batch check and for ordinary nodes, which add one placement per primitive.
-                    if (++retainedPlacements > maxRetainedPlacements)
+                    // Ordinary placements always count. This rejects those that follow a batch; those that
+                    // precede one are included in the batch check, so node order does not matter.
+                    if (++retainedPlacements > maxRetainedPlacements && expandsInstances)
                         throw new InvalidDataException("GLB instancing exceeds the placement limit for the document.");
                     doc.Instances.Add(new SceneInstance
                     {
