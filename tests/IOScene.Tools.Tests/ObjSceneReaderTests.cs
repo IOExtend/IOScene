@@ -359,6 +359,112 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
+    [InlineData(600, 600)]
+    [InlineData(-600, -600)]
+    [InlineData(1023, 1023)]
+    [InlineData(-1072, -1072)]
+    [InlineData(1023, -600)]
+    public void Load_TriangulatesConcaveFacesWhenAreaOrEdgeExceedsDoubleRange(int xExponent, int yExponent)
+    {
+        // A three-unit square with a two-by-one notch. The first edge spans both signs.
+        (double X, double Y)[] outline =
+        [
+            (-1.5, -1.5), (1.5, -1.5), (1.5, -.5), (-.5, -.5),
+            (-.5, .5), (1.5, .5), (1.5, 1.5), (-1.5, 1.5),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline)
+        {
+            double u = Math.ScaleB(x, xExponent), v = Math.ScaleB(y, yExponent);
+            obj.AppendLine(FormattableString.Invariant($"v {u:R} {v:R} 42"));
+        }
+        obj.AppendLine("f 1 2 3 4 5 6 7 8");
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+        var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+        Assert.Equal(18, mesh.Indices.Count);
+        var points = mesh.Vertices.Select(p =>
+            new Vector3d(Math.ScaleB(p.X, -xExponent), Math.ScaleB(p.Y, -yExponent), p.Z)).ToArray();
+        foreach (var (x, y) in outline)
+            Assert.Contains(new Vector3d(x, y, 42), points);
+
+        double area = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = points[mesh.Indices[i]];
+            var b = points[mesh.Indices[i + 1]];
+            var c = points[mesh.Indices[i + 2]];
+            double signedArea = Vector3d.Cross(b - a, c - a).Z / 2;
+            Assert.True(signedArea > 0);
+            area += signedArea;
+        }
+        Assert.Equal(7, area, 12);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void Load_TriangulatesNotchWhenRescaledCornersCollapse(int startIndex)
+    {
+        // The outline's coordinates are exact powers of two, so the checks below use exact BigInteger arithmetic.
+        // The area sum overflows double, so it is taken on the integer coordinates instead.
+        double m = Math.ScaleB(1.0, 54), h = Math.ScaleB(1.0, 1000);
+        (double X, double Y)[] outline =
+        [
+            (-m, -h), (m, -h), (m, h), (1, h), (1, 0), (0, 0), (0, h), (-m, h),
+        ];
+        outline = [.. outline.Skip(startIndex), .. outline.Take(startIndex)];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline) obj.AppendLine(FormattableString.Invariant($"v {x:R} {y:R} 0"));
+        obj.AppendLine("f 1 2 3 4 5 6 7 8");
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+        var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+
+        // Six triangles: the fan fallback would give eight with a reversed one.
+        Assert.Equal(18, mesh.Indices.Count);
+        // Doubled coordinates keep the notch point (0.5, h / 2) integral.
+        static System.Numerics.BigInteger Big(double v) => new System.Numerics.BigInteger(v) * 2;
+        var triangles = new List<(System.Numerics.BigInteger X, System.Numerics.BigInteger Y)[]>();
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            triangles.Add(new[] {
+                (Big(mesh.Vertices[mesh.Indices[i]].X), Big(mesh.Vertices[mesh.Indices[i]].Y)),
+                (Big(mesh.Vertices[mesh.Indices[i + 1]].X), Big(mesh.Vertices[mesh.Indices[i + 1]].Y)),
+                (Big(mesh.Vertices[mesh.Indices[i + 2]].X), Big(mesh.Vertices[mesh.Indices[i + 2]].Y)),
+            });
+        }
+        static System.Numerics.BigInteger Orient((System.Numerics.BigInteger X, System.Numerics.BigInteger Y) a,
+            (System.Numerics.BigInteger X, System.Numerics.BigInteger Y) b, (System.Numerics.BigInteger X, System.Numerics.BigInteger Y) c) =>
+            (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+
+        // Every triangle keeps the outline's counter-clockwise winding.
+        System.Numerics.BigInteger total = 0;
+        foreach (var t in triangles)
+        {
+            var twice = Orient(t[0], t[1], t[2]);
+            Assert.True(twice > 0);
+            total += twice;
+        }
+        // Outline area is 4mh - h; doubled coordinates scale the cross products by 4.
+        var mBig = System.Numerics.BigInteger.One << 54;
+        var hBig = System.Numerics.BigInteger.One << 1000;
+        Assert.Equal(8 * (4 * mBig * hBig - hBig), total);
+
+        // The notch point (0.5, h / 2) lies outside every triangle, so the notch stays empty.
+        var notch = (X: new System.Numerics.BigInteger(1), Y: hBig);
+        foreach (var t in triangles)
+        {
+            bool inside = Orient(t[0], t[1], notch) > 0 && Orient(t[1], t[2], notch) > 0 && Orient(t[2], t[0], notch) > 0;
+            Assert.False(inside);
+        }
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
