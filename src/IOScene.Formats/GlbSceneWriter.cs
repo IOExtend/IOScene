@@ -77,6 +77,7 @@ public static class GlbSceneWriter
         private readonly Dictionary<(int? MaterialId, RgbaColor? Color), int> _materialIndices = new();
         private readonly Dictionary<int, (int Index, bool MayHaveTransparency)> _textureEntries = new();
         private readonly Dictionary<(int GeometryId, int? Material), int> _meshIndices = new();
+        private readonly Dictionary<int, bool> _lineUvsFitFloat = new();
 
         private const int UsesX = 1, UsesY = 2, UsesZ = 4;
 
@@ -162,8 +163,23 @@ public static class GlbSceneWriter
             {
                 // An untextured line may import texture coordinates that no float32 accessor can hold.
                 // The channel is decorative without a texture, so omit it instead of failing an
-                // export that succeeded before the OBJ import retained line UVs.
-                if (texture is not null || geometry.Topology != SceneTopology.Lines || FitsFloat(geometry.UVs))
+                // export that succeeded before the OBJ import retained line UVs. The scan result is
+                // cached per geometry so multiple untextured material variants do not rescan the vertices.
+                bool writeUvs;
+                if (texture is not null || geometry.Topology != SceneTopology.Lines)
+                {
+                    writeUvs = true;
+                }
+                else
+                {
+                    if (!_lineUvsFitFloat.TryGetValue(geometry.Id, out bool fits))
+                    {
+                        fits = FitsFloat(geometry.UVs);
+                        _lineUvsFitFloat.Add(geometry.Id, fits);
+                    }
+                    writeUvs = fits;
+                }
+                if (writeUvs)
                     attributes["TEXCOORD_0"] = GetUvs(geometry, texture?.ScaleX ?? 1, texture?.ScaleY ?? 1);
             }
             else if (texture is not null) throw new InvalidDataException($"Geometry {geometry.Id} has a texture without UVs.");
