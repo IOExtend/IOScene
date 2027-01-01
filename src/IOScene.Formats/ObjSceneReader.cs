@@ -6,7 +6,7 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports Wavefront OBJ models (.obj) into a scene with one model: each object or group
 /// (<c>o</c>/<c>g</c>) becomes one element drawn by one geometry per topology with only the vertices its primitives use,
-/// without changing the up axis. Complete face normals and texture coordinates are retained. Material (<c>.mtl</c>) files are not read.
+/// without changing the up axis. Complete face normals and complete face or line texture coordinates are retained. Material (<c>.mtl</c>) files are not read.
 /// </summary>
 public static class ObjSceneReader
 {
@@ -102,14 +102,18 @@ public static class ObjSceneReader
             {
                 var parts = new RecordTokens(ReadContinuedRecord(reader, line));
                 _ = parts.Next();
-                int previous = -1;
+                var previous = new ObjCorner(-1, -1, -1);
                 while (parts.Next() is { IsEmpty: false } token)
                 {
-                    int current = ParseVertex(token, vertices.Count);
-                    if (previous >= 0 && current >= 0)
+                    // Line corners use v or v/vt; each segment inherits both endpoint references.
+                    int slash = token.IndexOf('/');
+                    int uv = slash < 0 ? -1 : ParseIndex(token[(slash + 1)..], textureCoordinates.Count);
+                    int vertex = ParseIndex(slash < 0 ? token : token[..slash], vertices.Count);
+                    var current = new ObjCorner(vertex, -1, uv);
+                    if (previous.Vertex >= 0 && current.Vertex >= 0)
                     {
-                        lineIndices.Add(new(previous, -1, -1));
-                        lineIndices.Add(new(current, -1, -1));
+                        lineIndices.Add(previous);
+                        lineIndices.Add(current);
                     }
                     previous = current;
                 }
@@ -160,7 +164,7 @@ public static class ObjSceneReader
             // A scene channel is either complete or absent. Never invent attributes for missing corners.
             var meshNormals = topology == SceneTopology.Triangles && primitiveIndices.All(c => IsUsableNormal(c.Normal))
                 ? new List<Vector3d>() : null;
-            var meshUvs = topology == SceneTopology.Triangles && primitiveIndices.All(c => IsUsableUv(c.Uv))
+            var meshUvs = topology != SceneTopology.Points && primitiveIndices.All(c => IsUsableUv(c.Uv))
                 ? new List<Vector2d>() : null;
             var localIndex = new Dictionary<ObjCorner, int>();
             var indices = new int[primitiveIndices.Count];
