@@ -385,6 +385,8 @@ public static class ObjSceneReader
     private static bool TryAddConcaveFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, List<ObjCorner> indices)
     {
         int count = face.Length;
+        // Only small faces have a bounded exact retry if certification fails.
+        var authoredVertices = count <= MaxExactCorners ? vertices : null;
         Span<(double X, double Y)> points = stackalloc (double, double)[count];
         int winding = ProjectFace(face, vertices, points, rescale: false, start: 0, out int axis, out _);
         if (winding != 0)
@@ -398,9 +400,9 @@ public static class ObjSceneReader
                         if (points[i] == points[j] && vertices[face[i].Vertex] != vertices[face[j].Vertex])
                             return TryExactFace(face, vertices, indices);
             }
-            if (TryClipFace(face, points, winding, 0, indices, out _)) return true;
+            if (TryClipFace(face, points, winding, 0, indices, out bool uncertified, authoredVertices, axis)) return true;
             // A turn that rounding may have flattened or reversed also goes to the exact clipper.
-            return count <= MaxExactCorners && HasUncertainTurn(face, vertices, points, axis, winding)
+            return count <= MaxExactCorners && (uncertified || HasUncertainTurn(face, vertices, points, axis, winding))
                 && TryExactFace(face, vertices, indices);
         }
 
@@ -409,7 +411,11 @@ public static class ObjSceneReader
         if (winding == 0)
             return count <= MaxExactCorners && !HasOnlyStraightTurns(face, vertices) && TryExactFace(face, vertices, indices);
         bool uncertain = HasUncertainTurn(face, vertices, points, axis, winding);
-        if (collapsed is null && TryClipFace(face, points, winding, 0, indices, out _)) return true;
+        if (collapsed is null)
+        {
+            if (TryClipFace(face, points, winding, 0, indices, out bool uncertified, authoredVertices, axis)) return true;
+            if (uncertified) return TryExactFace(face, vertices, indices);
+        }
 
         // Retry from a bounded set of starts: the two merged corners if the scaled projection collapsed,
         // then reflex corners, where ear clipping is most likely to begin. Offsets from these starts stay exact.
@@ -430,8 +436,10 @@ public static class ObjSceneReader
         for (int k = 0; k < startCount; k++)
         {
             int start = starts[k];
-            winding = ProjectFace(face, vertices, points, rescale: true, start, out _, out var again);
-            if (winding != 0 && again is null && TryClipFace(face, points, winding, start, indices, out _)) return true;
+            winding = ProjectFace(face, vertices, points, rescale: true, start, out axis, out var again);
+            if (winding == 0 || again is not null) continue;
+            if (TryClipFace(face, points, winding, start, indices, out bool uncertified, authoredVertices, axis)) return true;
+            if (uncertified) return TryExactFace(face, vertices, indices);
         }
         return (collapsed is not null || uncertain) && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
     }
@@ -463,6 +471,18 @@ public static class ObjSceneReader
     // The same projection as ProjectFace, applied to an authored position.
     private static (double X, double Y) Drop(Vector3d v, int axis) =>
         axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
+
+    private static bool CertifiesOrientation((double X, double Y) a, (double X, double Y) b,
+        (double X, double Y) c, int winding)
+    {
+        double left = (b.X - a.X) * (c.Y - a.Y);
+        double right = (b.Y - a.Y) * (c.X - a.X);
+        double determinant = left - right;
+        // Bound rounding from the coordinate differences, products and final subtraction.
+        // Each product has at most three relative rounding terms; allow for subnormal products too.
+        double error = Math.ScaleB(Math.Max(Math.Abs(left), Math.Abs(right)), -49) + 4 * double.Epsilon;
+        return double.IsFinite(determinant) && winding * determinant > error;
+    }
 
     // True only when the authored coordinates prove corner i lies on the line through its neighbours:
     // neither the differences nor the products may have lost a bit.
@@ -561,11 +581,13 @@ public static class ObjSceneReader
 
     // Clips the projected face, walking the ring from `start` so that a retry sees the face as if it were authored from that corner.
     private static bool TryClipFace<T>(ReadOnlySpan<ObjCorner> face, Span<(T X, T Y)> points, int sign,
-        int start, List<ObjCorner> indices, out bool concave) where T : INumber<T>
+        int start, List<ObjCorner> indices, out bool uncertified, List<Vector3d>? authoredVertices = null, int axis = 0)
+        where T : INumber<T>
     {
         T winding = T.CreateChecked(sign);
         int count = face.Length;
-        concave = false;
+        uncertified = false;
+        bool concave = false;
         for (int i = 0; i < count; i++)
             concave |= winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]) < T.Zero;
         if (!concave) return false;
@@ -619,6 +641,19 @@ public static class ObjSceneReader
         triangles[written++] = face[ring[0]];
         triangles[written++] = face[ring[1]];
         triangles[written] = face[ring[2]];
+        if (authoredVertices is not null)
+        {
+            // Rounding can flip an ear or the final triangle without merging any corners.
+            for (int i = 0; i < triangles.Length; i += 3)
+            {
+                var a = Drop(authoredVertices[triangles[i].Vertex], axis);
+                var b = Drop(authoredVertices[triangles[i + 1].Vertex], axis);
+                var c = Drop(authoredVertices[triangles[i + 2].Vertex], axis);
+                if (CertifiesOrientation(a, b, c, sign)) continue;
+                uncertified = true;
+                return false;
+            }
+        }
         foreach (var index in triangles) indices.Add(index);
         return true;
     }

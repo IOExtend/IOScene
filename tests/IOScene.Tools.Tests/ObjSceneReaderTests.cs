@@ -538,6 +538,18 @@ public class ObjSceneReaderTests
         AssertClipsNotch([(-m, -m), (-1, -3), (0, -1), (1, -1), (m, m), (0, 2)]);
     }
 
+    [Theory]
+    [InlineData(8, 0)]
+    [InlineData(53, 0)]
+    [InlineData(53, 500)]
+    public void Load_RejectsRoundedClipThatReversesAnAuthoredTriangle(int exponent, int scale)
+    {
+        // From B, the rounded clip completes but its final triangle EFA faces backwards in the original outline.
+        double m = Math.ScaleB(1.0, exponent);
+        (double X, double Y)[] outline = [(-m, -m + 4), (m, -m), (m, m), (m / 2, m / 2), (1, -3), (-m / 2, -m / 2)];
+        AssertClipsNotch(outline.Select(p => (Math.ScaleB(p.X, scale), Math.ScaleB(p.Y, scale))).ToArray());
+    }
+
     [Fact]
     public void Load_TriangulatesNotchWhoseTurnDiffersOnlyInTheLastBits()
     {
