@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text;
 using IOScene.Formats;
 
@@ -5,6 +6,57 @@ namespace IOScene.Tools.Tests;
 
 public class ObjSceneReaderTests
 {
+    [Theory]
+    [InlineData(1000, 0)]
+    [InlineData(540, -800)]
+    [InlineData(540, -1074)]
+    public void Load_PreservesTwoNarrowNotchesOnDifferentAxes(int heightExponent, int scale)
+    {
+        // Every corner is far from at least one notch along its narrow axis.
+        double m = Math.ScaleB(1, 54), h = Math.ScaleB(1, heightExponent);
+        (double X, double Y)[] outline =
+        [
+            (-m, -h), (m, -h), (m, 0), (3 * m / 4, 0), (3 * m / 4, 1), (m, 1),
+            (m, h), (1, h), (1, h / 2), (0, h / 2), (0, h), (-m, h),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline)
+            obj.AppendLine(FormattableString.Invariant($"v {Math.ScaleB(x, scale):R} {Math.ScaleB(y, scale):R} 0"));
+        int header = obj.Length;
+        BigInteger width = new(m), height = new(h);
+        foreach (int sign in new[] { 1, -1 })
+        {
+            for (int start = 0; start < outline.Length; start++)
+            {
+                obj.Length = header;
+                obj.Append('f');
+                for (int i = 0; i < outline.Length; i++)
+                    obj.Append(' ').Append(1 + (start + sign * i + outline.Length) % outline.Length);
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+                var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+                Assert.Equal(30, mesh.Indices.Count);
+
+                (BigInteger X, BigInteger Y) Point(int i)
+                {
+                    var v = mesh.Vertices[mesh.Indices[i]];
+                    return (new BigInteger(Math.ScaleB(v.X, -scale)), new BigInteger(Math.ScaleB(v.Y, -scale)));
+                }
+
+                BigInteger total = 0;
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = Point(i);
+                    var b = Point(i + 1);
+                    var c = Point(i + 2);
+                    BigInteger area = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+                    Assert.Equal(sign, area.Sign);
+                    total += BigInteger.Abs(area);
+                }
+                Assert.Equal(8 * width * height - height - width / 2, total);
+            }
+        }
+    }
+
     [Fact]
     public void Load_ContinuedObjectAndGroupNamesKeepTheirGeometry()
     {
