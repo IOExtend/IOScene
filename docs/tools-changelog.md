@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Preserve concave OBJ outlines when computing the face area would overflow or underflow at the stored scale.
 - Ignore an explicitly repeated closing corner on OBJ polygons so concave faces retain their cutouts.
 - Preserve complete OBJ line texture coordinates on import and export, including seams and relative indices.
 - Preserve base-color textures stored as embedded PNG or JPEG base64 image data URIs in GLB imports, without resolving any external resources.
