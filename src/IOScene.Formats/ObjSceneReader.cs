@@ -405,7 +405,9 @@ public static class ObjSceneReader
         }
 
         winding = ProjectFace(face, vertices, points, rescale: true, start: 0, out axis, out var collapsed);
-        if (winding == 0) return false;
+        // Rounding can cancel the whole area, so only a face without any possible turn skips the exact clipper.
+        if (winding == 0)
+            return count <= MaxExactCorners && !HasOnlyStraightTurns(face, vertices) && TryExactFace(face, vertices, indices);
         bool uncertain = HasUncertainTurn(face, vertices, points, axis, winding);
         if (collapsed is null && TryClipFace(face, points, winding, 0, indices, out _)) return true;
 
@@ -447,6 +449,15 @@ public static class ObjSceneReader
             if (turn < 0 || !IsStraightTurn(face, vertices, i, axis)) return true;
         }
         return false;
+    }
+
+    // Straight turns in all three projections leave no corner that could be reflex.
+    private static bool HasOnlyStraightTurns(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices)
+    {
+        for (int axis = 0; axis < 3; axis++)
+            for (int i = 0; i < face.Length; i++)
+                if (!IsStraightTurn(face, vertices, i, axis)) return false;
+        return true;
     }
 
     // The same projection as ProjectFace, applied to an authored position.

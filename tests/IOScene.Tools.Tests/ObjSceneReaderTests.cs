@@ -527,6 +527,17 @@ public class ObjSceneReaderTests
         AssertClipsNotch([(-m, -m), (m, -m), (m, m), (m / 2, m / 2), (0, -1), (-m / 2, -m / 2)]);
     }
 
+    [Theory]
+    [InlineData(54)]
+    [InlineData(56)]
+    [InlineData(520)]
+    public void Load_TriangulatesNotchWhenRoundingCancelsTheWholeArea(int exponent)
+    {
+        // The huge corners cancel in both rounded area sums, although the exact face has area and a reflex corner.
+        double m = Math.ScaleB(1.0, exponent);
+        AssertClipsNotch([(-m, -m), (-1, -3), (0, -1), (1, -1), (m, m), (0, 2)]);
+    }
+
     [Fact]
     public void Load_TriangulatesNotchWhoseTurnDiffersOnlyInTheLastBits()
     {
@@ -587,6 +598,8 @@ public class ObjSceneReaderTests
     // Split straight edges, with a control that has the same corner count and no straight turn.
     [InlineData("0 1|0 0|1 0|2 0|2 1", "0 1|0 0|1 -0.25|2 0|2 1")]
     [InlineData("0 2|0 0|1 1|2 2|2 3", "0 2|0 0|1 0.5|2 2|2 3")]
+    // A face with no area, whose rounded projections are both empty.
+    [InlineData("0 0|1 1|2 2|3 3", "0 0|1 0|1 1|0 1")]
     public void Load_DoesNotRunExactArithmeticForProvablyStraightTurns(string face, string control)
     {
         static long Allocated(string face)
