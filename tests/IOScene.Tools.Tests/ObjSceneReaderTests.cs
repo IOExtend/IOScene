@@ -359,6 +359,48 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
+    [InlineData(600, 600)]
+    [InlineData(-600, -600)]
+    [InlineData(1023, 1023)]
+    [InlineData(-1072, -1072)]
+    [InlineData(1023, -600)]
+    public void Load_TriangulatesConcaveFacesWhenAreaOrEdgeExceedsDoubleRange(int xExponent, int yExponent)
+    {
+        // A three-unit square with a two-by-one notch. The first edge spans both signs.
+        (double X, double Y)[] outline =
+        [
+            (-1.5, -1.5), (1.5, -1.5), (1.5, -.5), (-.5, -.5),
+            (-.5, .5), (1.5, .5), (1.5, 1.5), (-1.5, 1.5),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline)
+        {
+            double u = Math.ScaleB(x, xExponent), v = Math.ScaleB(y, yExponent);
+            obj.AppendLine(FormattableString.Invariant($"v {u:R} {v:R} 42"));
+        }
+        obj.AppendLine("f 1 2 3 4 5 6 7 8");
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+        var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+        Assert.Equal(18, mesh.Indices.Count);
+        var points = mesh.Vertices.Select(p =>
+            new Vector3d(Math.ScaleB(p.X, -xExponent), Math.ScaleB(p.Y, -yExponent), p.Z)).ToArray();
+        foreach (var (x, y) in outline)
+            Assert.Contains(new Vector3d(x, y, 42), points);
+
+        double area = 0;
+        for (int i = 0; i < mesh.Indices.Count; i += 3)
+        {
+            var a = points[mesh.Indices[i]];
+            var b = points[mesh.Indices[i + 1]];
+            var c = points[mesh.Indices[i + 2]];
+            double signedArea = Vector3d.Cross(b - a, c - a).Z / 2;
+            Assert.True(signedArea > 0);
+            area += signedArea;
+        }
+        Assert.Equal(7, area, 12);
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
