@@ -516,6 +516,66 @@ public class ObjSceneReaderTests
         }
     }
 
+    [Theory]
+    [InlineData(54)]
+    [InlineData(520)]
+    public void Load_TriangulatesNotchWhoseReflexTurnRoundsToZero(int exponent)
+    {
+        // Subtracting the first corner maps the notch tip onto the line between its neighbours, so the rounded turn is zero.
+        // No two corners coincide, so only the uncertain turn can route this face to the exact clipper.
+        // Every integer here is exact in binary64, so the checks use exact BigInteger arithmetic.
+        double m = Math.ScaleB(1.0, exponent);
+        (double X, double Y)[] outline =
+        [
+            (-m, -m), (m, -m), (m, m), (m / 2, m / 2), (0, -1), (-m / 2, -m / 2),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline) obj.AppendLine(FormattableString.Invariant($"v {x:R} {y:R} 0"));
+        int header = obj.Length;
+
+        static BigInteger Cross((BigInteger X, BigInteger Y) a, (BigInteger X, BigInteger Y) b, (BigInteger X, BigInteger Y) c) =>
+            (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+
+        var ring = outline.Select(p => (X: new BigInteger(p.X), Y: new BigInteger(p.Y))).ToArray();
+        BigInteger shoelace = 0;
+        for (int i = 0; i < ring.Length; i++)
+        {
+            var a = ring[i];
+            var b = ring[(i + 1) % ring.Length];
+            shoelace += a.X * b.Y - a.Y * b.X;
+        }
+
+        foreach (int sign in new[] { 1, -1 })
+        {
+            for (int start = 0; start < outline.Length; start++)
+            {
+                obj.Length = header;
+                obj.Append('f');
+                for (int i = 0; i < outline.Length; i++)
+                    obj.Append(' ').Append(1 + (start + sign * i + outline.Length) % outline.Length);
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+                var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+
+                // Four triangles cover the hexagon; a reversed fan triangle would appear as a sign flip below.
+                Assert.Equal(12, mesh.Indices.Count);
+                BigInteger total = 0;
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    (BigInteger X, BigInteger Y) Point(int k)
+                    {
+                        var v = mesh.Vertices[mesh.Indices[k]];
+                        return (new BigInteger(v.X), new BigInteger(v.Y));
+                    }
+
+                    var area = Cross(Point(i), Point(i + 1), Point(i + 2));
+                    Assert.Equal(sign * shoelace.Sign, area.Sign);
+                    total += BigInteger.Abs(area);
+                }
+                Assert.Equal(BigInteger.Abs(shoelace), total);
+            }
+        }
+    }
+
     [Fact]
     public void Load_ChecksNonadjacentProjectedCornersOfSmallConcaveFaces()
     {

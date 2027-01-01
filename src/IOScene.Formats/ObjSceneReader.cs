@@ -397,12 +397,14 @@ public static class ObjSceneReader
                         if (points[i] == points[j] && vertices[face[i].Vertex] != vertices[face[j].Vertex])
                             return TryExactFace(face, vertices, indices);
             }
-            if (TryClipFace(face, points, winding, 0, indices, out bool concave)) return true;
-            return concave && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
+            if (TryClipFace(face, points, winding, 0, indices, out _)) return true;
+            // A zero turn may be a reflex corner that rounding flattened, so it also goes to the exact clipper.
+            return HasUncertainTurn(points, winding) && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
         }
 
         winding = ProjectFace(face, vertices, points, rescale: true, start: 0, out var collapsed);
         if (winding == 0) return false;
+        bool uncertain = HasUncertainTurn(points, winding);
         if (collapsed is null && TryClipFace(face, points, winding, 0, indices, out _)) return true;
 
         // Retry from a bounded set of starts: the two merged corners if the scaled projection collapsed,
@@ -427,7 +429,16 @@ public static class ObjSceneReader
             winding = ProjectFace(face, vertices, points, rescale: true, start, out var again);
             if (winding != 0 && again is null && TryClipFace(face, points, winding, start, indices, out _)) return true;
         }
-        return collapsed is not null && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
+        return (collapsed is not null || uncertain) && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
+    }
+
+    // A turn that is not clearly convex may be a reflex corner that rounding flattened to zero or below.
+    private static bool HasUncertainTurn(ReadOnlySpan<(double X, double Y)> points, int winding)
+    {
+        int count = points.Length;
+        for (int i = 0; i < count; i++)
+            if (winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]) <= 0) return true;
+        return false;
     }
 
     // Bound allocations from arbitrary-precision predicates during repeated ear tests.
