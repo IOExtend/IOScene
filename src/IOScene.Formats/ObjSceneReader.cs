@@ -6,7 +6,8 @@ namespace IOScene.Formats;
 /// <summary>
 /// Imports Wavefront OBJ models (.obj) into a scene with one model: each object or group
 /// (<c>o</c>/<c>g</c>) becomes one element drawn by one geometry per topology with only the vertices its primitives use,
-/// without changing the up axis. Complete face normals and complete face or line texture coordinates are retained. Material (<c>.mtl</c>) files are not read.
+/// without changing the up axis. A polygon may repeat its first corner (including UV and normal indices) at the end.
+/// Complete face normals and complete face or line texture coordinates are retained. Material (<c>.mtl</c>) files are not read.
 /// </summary>
 public static class ObjSceneReader
 {
@@ -227,10 +228,10 @@ public static class ObjSceneReader
             return;
         }
 
-        // Only count up to the ear-clipping limit. Larger faces use the linear fan.
+        // Allow one extra token for an explicit closing corner at the clipping limit.
         int count = 4;
-        while (count <= MaxEarClippingVertices && !scan.Next().IsEmpty) count++;
-        if (count <= MaxEarClippingVertices)
+        while (count <= MaxEarClippingVertices + 1 && !scan.Next().IsEmpty) count++;
+        if (count <= MaxEarClippingVertices + 1)
         {
             Span<ObjCorner> face = stackalloc ObjCorner[count];
             bool allResolved = true;
@@ -240,7 +241,10 @@ public static class ObjSceneReader
                 allResolved &= (uint)face[i].Vertex < (uint)vertices.Count;
             }
 
-            if (allResolved && TryAddConcaveFace(face, vertices, indices)) return;
+            // A repeated endpoint blocks ears and leaves a degenerate fan triangle.
+            // Compare the entire corner so a distinct UV or normal survives.
+            if (face[^1] == face[0]) count--;
+            if (allResolved && count <= MaxEarClippingVertices && TryAddConcaveFace(face[..count], vertices, indices)) return;
 
             for (int i = 2; i < count; i++)
                 AddTriangle(face[0], face[i - 1], face[i], indices);
@@ -253,6 +257,11 @@ public static class ObjSceneReader
         while (parts.Next() is { IsEmpty: false } token)
         {
             var current = ParseCorner(token, vertices.Count, normalCount, uvCount);
+            if (current == first)
+            {
+                var rest = parts;
+                if (rest.Next().IsEmpty) break;
+            }
             AddTriangle(first, previous, current, indices);
             previous = current;
         }
