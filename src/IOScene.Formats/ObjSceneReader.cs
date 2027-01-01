@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Globalization;
 using System.Text;
 
@@ -384,11 +385,22 @@ public static class ObjSceneReader
         int count = face.Length;
         Span<(double X, double Y)> points = stackalloc (double, double)[count];
         int winding = ProjectFace(face, vertices, points, rescale: false, start: 0, out _);
-        if (winding != 0) return TryClipFace(face, points, winding, 0, indices);
+        if (winding != 0)
+        {
+            if (count <= MaxExactCorners)
+            {
+                // A normal total area does not guarantee that translation kept every edge.
+                for (int i = 0, j = count - 1; i < count; j = i++)
+                    if (points[i] == points[j] && vertices[face[i].Vertex] != vertices[face[j].Vertex])
+                        return TryExactFace(face, vertices, indices);
+            }
+            if (TryClipFace(face, points, winding, 0, indices, out bool concave)) return true;
+            return concave && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
+        }
 
         winding = ProjectFace(face, vertices, points, rescale: true, start: 0, out var collapsed);
         if (winding == 0) return false;
-        if (collapsed is null && TryClipFace(face, points, winding, 0, indices)) return true;
+        if (collapsed is null && TryClipFace(face, points, winding, 0, indices, out _)) return true;
 
         // Retry from a bounded set of starts: the two merged corners if the scaled projection collapsed,
         // then reflex corners, where ear clipping is most likely to begin. Offsets from these starts stay exact.
@@ -410,22 +422,80 @@ public static class ObjSceneReader
         {
             int start = starts[k];
             winding = ProjectFace(face, vertices, points, rescale: true, start, out var again);
-            if (winding != 0 && again is null && TryClipFace(face, points, winding, start, indices)) return true;
+            if (winding != 0 && again is null && TryClipFace(face, points, winding, start, indices, out _)) return true;
         }
-        return false;
+        return collapsed is not null && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
     }
+
+    // Bound allocations from arbitrary-precision predicates during repeated ear tests.
+    private const int MaxExactCorners = 32;
 
     // Bounds the clipping retries for one face so that large concave faces stay linear in practice.
     private const int MaxClipRetryStarts = 8;
 
-    // Clips the projected face, walking the ring from `start` so that a retry sees the face as if it were authored from that corner.
-    private static bool TryClipFace(ReadOnlySpan<ObjCorner> face, Span<(double X, double Y)> points, int winding,
-        int start, List<ObjCorner> indices)
+    // On extreme faces use the original finite binary64 coordinates, not rounded
+    // differences. One common binary unit preserves the dominant normal axis.
+    private static bool TryExactFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, List<ObjCorner> indices)
     {
+        int exponent = int.MaxValue;
+        foreach (var corner in face)
+        {
+            var v = vertices[corner.Vertex];
+            Include(v.X);
+            Include(v.Y);
+            Include(v.Z);
+        }
+        if (exponent == int.MaxValue) return false;
+
+        void Include(double x)
+        {
+            if (x != 0) exponent = Math.Min(exponent, Math.ILogB(x));
+        }
+
+        BigInteger Integer(double x)
+        {
+            if (x == 0) return 0;
+            int e = Math.ILogB(x);
+            return new BigInteger(Math.ScaleB(x, 52 - e)) << (e - exponent);
+        }
+
+        var xyz = new (BigInteger X, BigInteger Y, BigInteger Z)[face.Length];
+        for (int i = 0; i < face.Length; i++)
+        {
+            var v = vertices[face[i].Vertex];
+            xyz[i] = (Integer(v.X), Integer(v.Y), Integer(v.Z));
+        }
+
+        BigInteger x = 0, y = 0, z = 0;
+        var a = xyz[^1];
+        foreach (var b in xyz)
+        {
+            x += a.Y * b.Z - a.Z * b.Y;
+            y += a.Z * b.X - a.X * b.Z;
+            z += a.X * b.Y - a.Y * b.X;
+            a = b;
+        }
+        var dominant = BigInteger.Max(BigInteger.Abs(x), BigInteger.Max(BigInteger.Abs(y), BigInteger.Abs(z)));
+        if (dominant.IsZero) return false;
+        int axis = dominant == BigInteger.Abs(x) ? 0 : dominant == BigInteger.Abs(y) ? 1 : 2;
+        var points = new (BigInteger X, BigInteger Y)[face.Length];
+        for (int i = 0; i < face.Length; i++)
+        {
+            var v = xyz[i];
+            points[i] = axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
+        }
+        return TryClipFace(face, points.AsSpan(), (axis == 0 ? x : axis == 1 ? y : z).Sign, 0, indices, out _);
+    }
+
+    // Clips the projected face, walking the ring from `start` so that a retry sees the face as if it were authored from that corner.
+    private static bool TryClipFace<T>(ReadOnlySpan<ObjCorner> face, Span<(T X, T Y)> points, int sign,
+        int start, List<ObjCorner> indices, out bool concave) where T : INumber<T>
+    {
+        T winding = T.CreateChecked(sign);
         int count = face.Length;
-        bool concave = false;
+        concave = false;
         for (int i = 0; i < count; i++)
-            concave |= winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]) < 0;
+            concave |= winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]) < T.Zero;
         if (!concave) return false;
 
         // Buffer the result: a face that cannot be clipped still follows the original fallback,
@@ -443,7 +513,7 @@ public static class ObjSceneReader
                 int current = ring[i];
                 int next = ring[(i + 1) % remaining];
                 var (a, b, c) = (points[prev], points[current], points[next]);
-                if (!(winding * Orient(a, b, c) > 0)) continue;
+                if (!(winding * Orient(a, b, c) > T.Zero)) continue;
 
                 bool blocked = false;
                 for (int j = 0; j < remaining; j++)
@@ -452,9 +522,9 @@ public static class ObjSceneReader
                     if (other == prev || other == current || other == next) continue;
                     var p = points[other];
                     // A corner on the new diagonal blocks the ear too.
-                    if (winding * Orient(a, b, p) >= 0 &&
-                        winding * Orient(b, c, p) >= 0 &&
-                        winding * Orient(c, a, p) >= 0)
+                    if (winding * Orient(a, b, p) >= T.Zero &&
+                        winding * Orient(b, c, p) >= T.Zero &&
+                        winding * Orient(c, a, p) >= T.Zero)
                     {
                         blocked = true;
                         break;
@@ -473,7 +543,7 @@ public static class ObjSceneReader
             ring[(ear + 1)..remaining].CopyTo(ring[ear..]);
         }
 
-        if (!(winding * Orient(points[ring[0]], points[ring[1]], points[ring[2]]) > 0)) return false;
+        if (!(winding * Orient(points[ring[0]], points[ring[1]], points[ring[2]]) > T.Zero)) return false;
         triangles[written++] = face[ring[0]];
         triangles[written++] = face[ring[1]];
         triangles[written] = face[ring[2]];
@@ -481,7 +551,7 @@ public static class ObjSceneReader
         return true;
     }
 
-    private static double Orient((double X, double Y) a, (double X, double Y) b, (double X, double Y) c) =>
+    private static T Orient<T>((T X, T Y) a, (T X, T Y) b, (T X, T Y) c) where T : INumber<T> =>
         (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
 
     private static bool IsGeometryRecord(ReadOnlySpan<char> span, char keyword) =>
