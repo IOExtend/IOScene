@@ -43,7 +43,9 @@ For opaque materials, the reader makes the tint and PNG pixels fully opaque. Mat
 original PNG bytes. If an opaque PNG cannot be processed, including images whose alpha processing would exceed
 256 MiB of pixel data, the material retains its colour without the texture. For an untextured constant tint, MASK
 compares the factor to alphaCutoff (default 0.5) before quantization, storing fully opaque or transparent colour.
-Texture and per-vertex alpha cutoffs are not evaluated; textured MASK materials retain the blend approximation.
+A textured MASK is fully transparent when the factor alone falls below the cutoff, and fully opaque
+at cutoff zero (including PNG pixels). Otherwise textured masks retain the blend approximation.
+Individual texel and vertex cutoffs are not evaluated.
 Optional or required `KHR_texture_transform` offset, scale and rotation for a supported base-colour texture are baked into the selected UV set
 before converting the UV origin. IOScene retains just one set per primitive: the set used by the base-color
 texture, or `TEXCOORD_0` when no supported base-color texture is bound.
