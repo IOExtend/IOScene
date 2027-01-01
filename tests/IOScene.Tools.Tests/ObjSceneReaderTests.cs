@@ -130,7 +130,57 @@ public class ObjSceneReaderTests
         Assert.All(mesh.Indices.Take(9), i => Assert.Equal(new Vector2d(mesh.Vertices[i].X, mesh.Vertices[i].Y), mesh.UVs[i]));
         Assert.Equal([new Vector2d(.25, .75), new Vector2d(1, 1), new Vector2d(.875, .25)],
             mesh.Indices.Skip(9).Select(i => mesh.UVs[i]));
-        Assert.All(scene.Geometries.Where(g => g.Topology != SceneTopology.Triangles), g => Assert.Null(g.UVs));
+        Assert.Equal([new Vector2d(0, 0), new Vector2d(2, 0)],
+            Assert.Single(scene.Geometries, g => g.Topology == SceneTopology.Lines).UVs);
+        Assert.Null(Assert.Single(scene.Geometries, g => g.Topology == SceneTopology.Points).UVs);
+    }
+
+    [Fact]
+    public void RoundTrip_PreservesLineUvSeamsAndIndependentFaceOffsets()
+    {
+        const string obj = """
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            vt 0 0
+            vt 1 0
+            vt 0 1
+            vt .25 .75
+            o Point
+            p 2
+            o Path
+            l -3/-4 -2/-3 -1/-2 -3/-1
+            o Triangle
+            f 1/1 2/2 3/3
+            """;
+        var scene = ObjSceneReader.Load(new MemoryStream(Encoding.UTF8.GetBytes(obj)));
+        using var writer = new StringWriter { NewLine = "\n" };
+        ObjSceneWriter.Write(scene, writer);
+        string text = writer.ToString();
+        Assert.Contains("l 2/1 3/2\nl 3/2 4/3\nl 4/3 5/4\n", text, StringComparison.Ordinal);
+        Assert.Contains("f 6/5 7/6 8/7\n", text, StringComparison.Ordinal);
+
+        var copy = ObjSceneReader.Load(new MemoryStream(Encoding.UTF8.GetBytes(text)));
+        Assert.Empty(copy.Validate());
+        var path = Assert.Single(copy.Geometries, g => g.Topology == SceneTopology.Lines);
+        Assert.Equal([0, 1, 1, 2, 2, 3], path.Indices);
+        Assert.Equal(path.Vertices[0], path.Vertices[3]);
+        Assert.Equal([new(0, 0), new(1, 0), new(0, 1), new(.25, .75)], path.UVs);
+        Assert.Null(path.Normals);
+    }
+
+    [Theory]
+    [InlineData("2")]
+    [InlineData("2/0")]
+    [InlineData("2/2")]
+    [InlineData("2/3")]
+    public void Load_IncompleteLineUvsKeepSegmentsWithoutInventingCoordinates(string end)
+    {
+        string obj = $"v 0 0 0\nv 1 0 0\nvt 0 0\nvt NaN 1\nl 1/1 {end} 1/1";
+        var scene = ObjSceneReader.Load(new MemoryStream(Encoding.UTF8.GetBytes(obj)));
+        var lines = Assert.Single(scene.Geometries);
+        Assert.Null(lines.UVs);
+        Assert.Equal([0, 1, 1, 0], lines.Indices);
     }
 
     [Theory]
