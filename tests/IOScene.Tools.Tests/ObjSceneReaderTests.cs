@@ -732,6 +732,23 @@ public class ObjSceneReaderTests
     }
 
     [Fact]
+    public void Load_RejectsOutOfRangeVertexBehindARepeatedClosingCorner()
+    {
+        // The relative -4 resolves to a negative vertex, so the only triangle naming vertex 99
+        // is the one that a closing corner would otherwise discard.
+        const string small = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3 -4 99 1\n";
+        using (var stream = new MemoryStream(Encoding.UTF8.GetBytes(small)))
+            Assert.Throws<InvalidDataException>(() => ObjSceneReader.Load(stream));
+
+        // Same sequence on a face above the ear-clipping limit, using the streaming path.
+        var streaming = new StringBuilder("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2");
+        for (int i = 0; i < 254; i++) streaming.Append(" 3");
+        streaming.Append(" -4 99 1\n");
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(streaming.ToString()));
+        Assert.Throws<InvalidDataException>(() => ObjSceneReader.Load(input));
+    }
+
+    [Fact]
     public void Load_RejectsAnUnfinishedPrimitiveContinuation()
     {
         const string obj = "v 0 0 0\nv 1 0 0\nl 1 2 \\";

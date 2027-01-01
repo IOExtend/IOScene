@@ -243,7 +243,8 @@ public static class ObjSceneReader
 
             // A repeated endpoint blocks ears and leaves a degenerate fan triangle.
             // Compare the entire corner so a distinct UV or normal survives.
-            if (face[^1] == face[0]) count--;
+            // Drop it only when every corner is resolved; otherwise keep the full fan so the closing corner is still range-checked.
+            if (allResolved && face[^1] == face[0]) count--;
             if (allResolved && count <= MaxEarClippingVertices && TryAddConcaveFace(face[..count], vertices, indices)) return;
 
             for (int i = 2; i < count; i++)
@@ -259,8 +260,10 @@ public static class ObjSceneReader
             var current = ParseCorner(token, vertices.Count, normalCount, uvCount);
             if (current == first)
             {
+                // Skip a closing corner only when its predecessor is in range; otherwise keep the
+                // triangle so that predecessor is still checked against the vertex count.
                 var rest = parts;
-                if (rest.Next().IsEmpty) break;
+                if (rest.Next().IsEmpty && previous.Vertex < vertices.Count) break;
             }
             AddTriangle(first, previous, current, indices);
             previous = current;
