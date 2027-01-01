@@ -99,7 +99,7 @@ public static class ObjSceneWriter
                 _ => throw new InvalidDataException($"Unsupported OBJ topology: {geometry.Topology}."),
             };
             // OBJ numbers position, texture and normal records independently.
-            var uvs = stride == 3 ? geometry.UVs : null;
+            var uvs = stride is 2 or 3 ? geometry.UVs : null;
             if (uvs is not null)
                 foreach (var uv in uvs)
                 {
@@ -128,6 +128,8 @@ public static class ObjSceneWriter
                     3 when uvs is null && normals is null => recordBuffer.TryWrite(CultureInfo.InvariantCulture,
                         $"f {Index(i)} {Index(i + (mirrored ? 2 : 1))} {Index(i + (mirrored ? 1 : 2))}", out written),
                     3 => TryWriteFaceRecord(i, recordBuffer, out written),
+                    2 when uvs is not null => recordBuffer.TryWrite(CultureInfo.InvariantCulture,
+                        $"l {Index(i)}/{uvOffset + VertexIndex(i)} {Index(i + 1)}/{uvOffset + VertexIndex(i + 1)}", out written),
                     2 => recordBuffer.TryWrite(CultureInfo.InvariantCulture, $"l {Index(i)} {Index(i + 1)}", out written),
                     _ => recordBuffer.TryWrite(CultureInfo.InvariantCulture, $"p {Index(i)}", out written),
                 };

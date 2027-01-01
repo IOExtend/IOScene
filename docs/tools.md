@@ -69,12 +69,13 @@ Concave faces with a simple planar boundary and up to 256 vertices are triangula
 indentations. Convex faces, larger faces and faces the importer cannot subdivide retain fan triangulation.
 The reader ignores inline comments on numeric geometry records before checking for continuations; object and group names retain their literal text. It preserves per-corner normal
 directions when every triangle corner in the group has a finite, nonzero normal. An unusable normal record, including an empty or unfinished one, still occupies its OBJ index. A vertex position record that cannot be read rejects the import instead of shifting subsequent position indices.
-Complete per-corner face texture coordinates are retained independently of normals, with seams preserved.
+Complete texture coordinates are retained separately for faces and lines (`l v/vt ...`), with seams preserved.
+A missing or unusable line UV drops the line UV channel for that group, not its segments or face UVs.
 An unusable texture-coordinate record still occupies its OBJ index.
 The reader assumes metres with Z up and ignores MTL libraries.
 
 `ObjSceneWriter` bakes placed vertices into OBJ with Z up and writes triangle faces, line segments and points.
-Triangle faces retain their stored texture coordinates as OBJ `vt` records, including seams and mirrored
+Triangle faces and line segments retain their stored texture coordinates as OBJ `vt` records, including seams and mirrored
 placements. The writer does not export texture images or MTL texture maps. Its text-writer overload can
 write an adjacent MTL library with effective colours and opacity.
 

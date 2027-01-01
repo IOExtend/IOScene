@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Preserve complete OBJ line texture coordinates on import and export, including seams and relative indices.
 - Preserve base-color textures stored as embedded PNG or JPEG base64 image data URIs in GLB imports, without resolving any external resources.
 - Reject XML-incompatible BCF topic text before writing the archive, rather than leaving a partial archive.
 - Export triangle surfaces without an authored colour or material with a shared double-sided glTF default material. Retain their implicit PBR values and leave materialless lines and points unchanged.
