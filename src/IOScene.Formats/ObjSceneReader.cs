@@ -366,17 +366,18 @@ public static class ObjSceneReader
         }
 
         // Subtracting the origin can merge two distinct scaled corners; the caller retries from one of them.
-        if (rescale) collapsed = FindCollapsedPair(face, points, Position);
+        if (rescale) collapsed = FindCollapsedPair(face, points, vertices);
         return winding;
     }
 
-    // Two corners with different positions that project to the same point lose the face's outline.
+    // Two distinct original corners that project to the same point lose the face's outline.
+    // Compare the original positions: scaling can round distinct corners to the same position.
     private static (int First, int Second)? FindCollapsedPair(ReadOnlySpan<ObjCorner> face,
-        ReadOnlySpan<(double X, double Y)> points, Func<ObjCorner, Vector3d> position)
+        ReadOnlySpan<(double X, double Y)> points, List<Vector3d> vertices)
     {
         for (int i = 0; i < points.Length; i++)
             for (int j = i + 1; j < points.Length; j++)
-                if (points[i] == points[j] && position(face[i]) != position(face[j])) return (i, j);
+                if (points[i] == points[j] && vertices[face[i].Vertex] != vertices[face[j].Vertex]) return (i, j);
         return null;
     }
 

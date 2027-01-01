@@ -572,6 +572,71 @@ public class ObjSceneReaderTests
         }
     }
 
+    [Fact]
+    public void Load_ChecksNotchMouthsWhenScalingRoundsNarrowWidthsToZero()
+    {
+        // Scaling by the outer extent rounds the 2^-100 notch widths to zero, so the scaled corners collapse
+        // even though the authored corners are distinct.
+        double m = Math.ScaleB(1.0, 1020), h = m, w = Math.ScaleB(1.0, -100);
+        (double X, double Y)[] outline =
+        [
+            (-m, -h), (m, -h), (m, 0), (3 * m / 4, 0), (3 * m / 4, w), (m, w),
+            (m, h), (w, h), (w, h / 2), (0, h / 2), (0, h), (-m, h),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline)
+            obj.AppendLine(FormattableString.Invariant($"v {x:R} {y:R} 0"));
+        int header = obj.Length;
+
+        // Twice the area is 8mh - mw/2 - wh. Each coordinate is scaled by 2^1100 here, so cross products scale by 2^2200.
+        var expectedTotal = (BigInteger.One << 4243) - (BigInteger.One << 3119) - (BigInteger.One << 3120);
+        // Points inside each notch: (7m/8, w/2) and (w/2, 3h/4).
+        var notchA = (X: Scaled(Math.ScaleB(7.0, 1017)), Y: Scaled(w / 2));
+        var notchB = (X: Scaled(w / 2), Y: Scaled(Math.ScaleB(3.0, 1018)));
+
+        foreach (int sign in new[] { 1, -1 })
+        {
+            for (int start = 0; start < outline.Length; start++)
+            {
+                obj.Length = header;
+                obj.Append('f');
+                for (int i = 0; i < outline.Length; i++)
+                    obj.Append(' ').Append(1 + (start + sign * i + outline.Length) % outline.Length);
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+                var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+                Assert.Equal(30, mesh.Indices.Count);
+
+                (BigInteger X, BigInteger Y) Exact(int index)
+                {
+                    var v = mesh.Vertices[index];
+                    return (Scaled(v.X), Scaled(v.Y));
+                }
+
+                BigInteger total = 0;
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = Exact(mesh.Indices[i]);
+                    var b = Exact(mesh.Indices[i + 1]);
+                    var c = Exact(mesh.Indices[i + 2]);
+                    var area = Cross(a, b, c);
+                    Assert.Equal(sign, area.Sign);
+                    total += BigInteger.Abs(area);
+                    Assert.False(StrictlyInside(a, b, c, notchA, sign));
+                    Assert.False(StrictlyInside(a, b, c, notchB, sign));
+                }
+                Assert.Equal(expectedTotal, total);
+            }
+        }
+    }
+
+    // Exact value of x * 2^1100 for a finite double; the test outlines keep exponents in [-1048, 1023].
+    private static BigInteger Scaled(double x)
+    {
+        if (x == 0) return BigInteger.Zero;
+        int e = Math.ILogB(x);
+        return new BigInteger(Math.ScaleB(x, 52 - e)) << (e + 1048);
+    }
+
     private static BigInteger Cross((BigInteger X, BigInteger Y) a, (BigInteger X, BigInteger Y) b,
         (BigInteger X, BigInteger Y) c) =>
         (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
