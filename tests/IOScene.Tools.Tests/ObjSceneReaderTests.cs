@@ -7,6 +7,32 @@ namespace IOScene.Tools.Tests;
 public class ObjSceneReaderTests
 {
     [Theory]
+    [InlineData(0.875)]
+    [InlineData(0.75)]
+    public void Load_PreservesConcaveQuadWhenRoundedNormalTies(double height)
+    {
+        // At 0.875 the rounded X and Z magnitudes tie, hiding the first edge in YZ.
+        // The exact Z magnitude is larger by 2^-55, and XY needs the 2-4 diagonal.
+        var obj = FormattableString.Invariant($"""
+            v 0 0 0
+            v 1 0 0
+            v 0.25 1 0
+            v 0.25 0.5000000000000001 {height:R}
+            f 1 2 3 4
+            """);
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var mesh = Assert.Single(ObjSceneReader.Load(stream).Geometries);
+        Assert.Equal(6, mesh.Indices.Count);
+        for (int i = 0; i < 6; i += 3)
+        {
+            var a = mesh.Vertices[mesh.Indices[i]];
+            var b = mesh.Vertices[mesh.Indices[i + 1]];
+            var c = mesh.Vertices[mesh.Indices[i + 2]];
+            Assert.True(Vector3d.Cross(b - a, c - a).Z > 0);
+        }
+    }
+
+    [Theory]
     [InlineData(1000, 0)]
     [InlineData(540, -800)]
     [InlineData(540, -1074)]
