@@ -158,7 +158,14 @@ public static class GlbSceneWriter
             }
             var attributes = new JsonObject { ["POSITION"] = buffer.Position };
             if (buffer.Normal is { } normal) attributes["NORMAL"] = normal;
-            if (geometry.UVs is not null) attributes["TEXCOORD_0"] = GetUvs(geometry, texture?.ScaleX ?? 1, texture?.ScaleY ?? 1);
+            if (geometry.UVs is not null)
+            {
+                // An untextured line may import texture coordinates that no float32 accessor can hold.
+                // The channel is decorative without a texture, so omit it instead of failing an
+                // export that succeeded before the OBJ import retained line UVs.
+                if (texture is not null || geometry.Topology != SceneTopology.Lines || FitsFloat(geometry.UVs))
+                    attributes["TEXCOORD_0"] = GetUvs(geometry, texture?.ScaleX ?? 1, texture?.ScaleY ?? 1);
+            }
             else if (texture is not null) throw new InvalidDataException($"Geometry {geometry.Id} has a texture without UVs.");
             var primitive = new JsonObject
             {
@@ -285,6 +292,15 @@ public static class GlbSceneWriter
             // A zero normal can reach here only for an unreferenced vertex. glTF requires
             // unit normals throughout the accessor, even for vertices that are never drawn.
             return scale == 0 ? Vector3d.UnitZ : (normal / scale).Normalized();
+        }
+
+        // Both components written to the UV accessor must survive narrowing to float32.
+        private static bool FitsFloat(IReadOnlyList<Vector2d> uvs)
+        {
+            foreach (var uv in uvs)
+                if (!float.IsFinite((float)uv.X) || !float.IsFinite((float)(1 - uv.Y)))
+                    return false;
+            return true;
         }
 
         private int GetUvs(SceneGeometry geometry, double scaleX, double scaleY)

@@ -679,6 +679,27 @@ public class GlbSceneWriterTests
         }
     }
 
+    [Theory]
+    [InlineData(1e40, null)]
+    [InlineData(.25, 0.25)]
+    public void Write_KeepsUntexturedLinesWhenLineUvsDoNotFitFloat(double u, double? expectedU)
+    {
+        var scene = new SceneDocument();
+        scene.AddMesh("Path", [Vector3d.Zero, Vector3d.UnitX], [0, 1]);
+        scene.Geometries[0].Topology = SceneTopology.Lines;
+        scene.Geometries[0].UVs = [new Vector2d(u, 0), new Vector2d(.75, 1)];
+
+        var restored = GlbSceneReader.Load(new MemoryStream(Export(scene)));
+        var lines = Assert.Single(restored.Geometries);
+        Assert.Equal(SceneTopology.Lines, lines.Topology);
+        Assert.Equal(2, lines.Vertices.Count);
+        Assert.Equal([0, 1], lines.Indices);
+        if (expectedU is { } value)
+            Assert.Equal([new Vector2d(value, 0), new Vector2d(.75, 1)], lines.UVs);
+        else
+            Assert.Null(lines.UVs);
+    }
+
     private sealed class CountingNormalList(Vector3d[] normals) : IReadOnlyList<Vector3d>
     {
         public int IndexerAccesses { get; private set; }
