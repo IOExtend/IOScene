@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text;
 using IOScene.Formats;
 
@@ -5,6 +6,57 @@ namespace IOScene.Tools.Tests;
 
 public class ObjSceneReaderTests
 {
+    [Theory]
+    [InlineData(1000, 0)]
+    [InlineData(540, -800)]
+    [InlineData(540, -1074)]
+    public void Load_PreservesTwoNarrowNotchesOnDifferentAxes(int heightExponent, int scale)
+    {
+        // Every corner is far from at least one notch along its narrow axis.
+        double m = Math.ScaleB(1, 54), h = Math.ScaleB(1, heightExponent);
+        (double X, double Y)[] outline =
+        [
+            (-m, -h), (m, -h), (m, 0), (3 * m / 4, 0), (3 * m / 4, 1), (m, 1),
+            (m, h), (1, h), (1, h / 2), (0, h / 2), (0, h), (-m, h),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline)
+            obj.AppendLine(FormattableString.Invariant($"v {Math.ScaleB(x, scale):R} {Math.ScaleB(y, scale):R} 0"));
+        int header = obj.Length;
+        BigInteger width = new(m), height = new(h);
+        foreach (int sign in new[] { 1, -1 })
+        {
+            for (int start = 0; start < outline.Length; start++)
+            {
+                obj.Length = header;
+                obj.Append('f');
+                for (int i = 0; i < outline.Length; i++)
+                    obj.Append(' ').Append(1 + (start + sign * i + outline.Length) % outline.Length);
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+                var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+                Assert.Equal(30, mesh.Indices.Count);
+
+                (BigInteger X, BigInteger Y) Point(int i)
+                {
+                    var v = mesh.Vertices[mesh.Indices[i]];
+                    return (new BigInteger(Math.ScaleB(v.X, -scale)), new BigInteger(Math.ScaleB(v.Y, -scale)));
+                }
+
+                BigInteger total = 0;
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = Point(i);
+                    var b = Point(i + 1);
+                    var c = Point(i + 2);
+                    BigInteger area = (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+                    Assert.Equal(sign, area.Sign);
+                    total += BigInteger.Abs(area);
+                }
+                Assert.Equal(8 * width * height - height - width / 2, total);
+            }
+        }
+    }
+
     [Fact]
     public void Load_ContinuedObjectAndGroupNamesKeepTheirGeometry()
     {
@@ -463,6 +515,265 @@ public class ObjSceneReaderTests
             Assert.False(inside);
         }
     }
+
+    [Theory]
+    [InlineData(54)]
+    [InlineData(520)]
+    public void Load_TriangulatesNotchWhoseReflexTurnRoundsToZero(int exponent)
+    {
+        // Subtracting the first corner maps the notch tip onto the line between its neighbours, so the rounded turn is zero.
+        // No two corners coincide, so only the uncertain turn can route this face to the exact clipper.
+        double m = Math.ScaleB(1.0, exponent);
+        AssertClipsNotch([(-m, -m), (m, -m), (m, m), (m / 2, m / 2), (0, -1), (-m / 2, -m / 2)]);
+    }
+
+    [Theory]
+    [InlineData(54)]
+    [InlineData(56)]
+    [InlineData(520)]
+    public void Load_TriangulatesNotchWhenRoundingCancelsTheWholeArea(int exponent)
+    {
+        // The huge corners cancel in both rounded area sums, although the exact face has area and a reflex corner.
+        double m = Math.ScaleB(1.0, exponent);
+        AssertClipsNotch([(-m, -m), (-1, -3), (0, -1), (1, -1), (m, m), (0, 2)]);
+    }
+
+    [Theory]
+    [InlineData(8, 0)]
+    [InlineData(53, 0)]
+    [InlineData(53, 500)]
+    public void Load_RejectsRoundedClipThatReversesAnAuthoredTriangle(int exponent, int scale)
+    {
+        // From B, the rounded clip completes but its final triangle EFA faces backwards in the original outline.
+        double m = Math.ScaleB(1.0, exponent);
+        (double X, double Y)[] outline = [(-m, -m + 4), (m, -m), (m, m), (m / 2, m / 2), (1, -3), (-m / 2, -m / 2)];
+        AssertClipsNotch(outline.Select(p => (Math.ScaleB(p.X, scale), Math.ScaleB(p.Y, scale))).ToArray());
+    }
+
+    [Fact]
+    public void Load_TriangulatesNotchWhoseTurnDiffersOnlyInTheLastBits()
+    {
+        // The differences are exact, but both products of the reflex turn round to the same double.
+        double n = Math.ScaleB(1.0, 27);
+        AssertClipsNotch([(0, 0), (n, n - 1), (2 * n + 1, 2 * n - 1), (2 * n + 1, 0)]);
+    }
+
+    // Loads the outline from every start in both windings and compares the triangles with it exactly.
+    // Every coordinate must be an integer, which binary64 and BigInteger then both hold exactly.
+    private static void AssertClipsNotch((double X, double Y)[] outline)
+    {
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline) obj.AppendLine(FormattableString.Invariant($"v {x:R} {y:R} 0"));
+        int header = obj.Length;
+
+        var ring = outline.Select(p => (X: new BigInteger(p.X), Y: new BigInteger(p.Y))).ToArray();
+        BigInteger shoelace = 0;
+        for (int i = 0; i < ring.Length; i++)
+        {
+            var a = ring[i];
+            var b = ring[(i + 1) % ring.Length];
+            shoelace += a.X * b.Y - a.Y * b.X;
+        }
+
+        foreach (int sign in new[] { 1, -1 })
+        {
+            for (int start = 0; start < outline.Length; start++)
+            {
+                obj.Length = header;
+                obj.Append('f');
+                for (int i = 0; i < outline.Length; i++)
+                    obj.Append(' ').Append(1 + (start + sign * i + outline.Length) % outline.Length);
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+                var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+
+                // A reversed fan triangle would appear as a sign flip below.
+                Assert.Equal(3 * (outline.Length - 2), mesh.Indices.Count);
+                BigInteger total = 0;
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    (BigInteger X, BigInteger Y) Point(int k)
+                    {
+                        var v = mesh.Vertices[mesh.Indices[k]];
+                        return (new BigInteger(v.X), new BigInteger(v.Y));
+                    }
+
+                    var area = Cross(Point(i), Point(i + 1), Point(i + 2));
+                    Assert.Equal(sign * shoelace.Sign, area.Sign);
+                    total += BigInteger.Abs(area);
+                }
+                Assert.Equal(BigInteger.Abs(shoelace), total);
+            }
+        }
+    }
+
+    [Theory]
+    // Split straight edges, with a control that has the same corner count and no straight turn.
+    [InlineData("0 1|0 0|1 0|2 0|2 1", "0 1|0 0|1 -0.25|2 0|2 1")]
+    [InlineData("0 2|0 0|1 1|2 2|2 3", "0 2|0 0|1 0.5|2 2|2 3")]
+    [InlineData("0.125 0|1.1 0|1.1 1.1|0.2 0.2|0.1 0.1", "0.125 0|1.1 0|1.1 1.1|0.2 0.3|0.1 0.1")]
+    // A face with no area, whose rounded projections are both empty.
+    [InlineData("0 0|1 1|2 2|3 3", "0 0|1 0|1 1|0 1")]
+    [InlineData("0.1 0.1|0.2 0.2|1.1 1.1|2.1 2.1", "0 0|1 0|1 1|0 1")]
+    [InlineData("0.1 -0.1|0.2 -0.2|1.1 -1.1|2.1 -2.1", "0 0|1 0|1 1|0 1")]
+    public void Load_DoesNotRunExactArithmeticForProvablyStraightTurns(string face, string control)
+    {
+        static long Allocated(string face)
+        {
+            var corners = face.Split('|');
+            var obj = new StringBuilder();
+            foreach (var corner in corners) obj.Append("v ").Append(corner).Append(" 0\n");
+            int header = obj.Length;
+            var record = "f " + string.Join(' ', Enumerable.Range(1, corners.Length)) + "\n";
+            for (int i = 0; i < 1000; i++) obj.Append(record);
+            var bytes = Encoding.UTF8.GetBytes(obj.ToString());
+            ObjSceneReader.Load(new MemoryStream(bytes));
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var mesh = Assert.Single(ObjSceneReader.Load(new MemoryStream(bytes)).Geometries);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(3000 * (corners.Length - 2), mesh.Indices.Count);
+            obj.Length = header;
+            for (int i = 2; i < corners.Length; i++) obj.Append("f 1 ").Append(i).Append(' ').Append(i + 1).Append('\n');
+            using var fan = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+            var expected = Assert.Single(ObjSceneReader.Load(fan).Geometries);
+            Assert.Equal(expected.Vertices, mesh.Vertices);
+            Assert.Equal(Enumerable.Range(0, 1000).SelectMany(_ => expected.Indices), mesh.Indices);
+            return allocated;
+        }
+
+        // The exact clipper's arbitrary-precision numbers would multiply the allocations of the plain fan.
+        Assert.InRange(Allocated(face), 0, Allocated(control) * 3 / 2);
+    }
+
+    [Fact]
+    public void Load_ChecksNonadjacentProjectedCornersOfSmallConcaveFaces()
+    {
+        // Both V-notch mouths project onto nonadjacent corners, which the adjacent-only check misses.
+        // Without the exact retry, a fan from the first corner reverses two triangles and covers both notches.
+        double m = Math.ScaleB(1.0, 54);
+        (double X, double Y)[] outline =
+        [
+            (-m, -m), (m, -m), (m, 0), (3 * m / 4, 0.5), (m, 1), (m, m), (1, m), (0, m / 2), (0, m), (-m, m),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline)
+            obj.AppendLine(FormattableString.Invariant($"v {x:R} {y:R} 0"));
+        int header = obj.Length;
+
+        // Doubled coordinates keep the half-unit corners integral; the doubled total is 4 * (8m^2 - 3m/4).
+        var expectedTotal = (BigInteger.One << 113) - 3 * (BigInteger.One << 54);
+        // Points inside each notch, in doubled coordinates: (7m/8, 1/2) and (1/2, 7m/8).
+        var notchA = (X: new BigInteger(7) << 52, Y: BigInteger.One);
+        var notchB = (X: BigInteger.One, Y: new BigInteger(7) << 52);
+
+        foreach (int sign in new[] { 1, -1 })
+        {
+            for (int start = 0; start < outline.Length; start++)
+            {
+                obj.Length = header;
+                obj.Append('f');
+                for (int i = 0; i < outline.Length; i++)
+                    obj.Append(' ').Append(1 + (start + sign * i + outline.Length) % outline.Length);
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+                var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+                Assert.Equal(24, mesh.Indices.Count);
+
+                (BigInteger X, BigInteger Y) Doubled(int index)
+                {
+                    var v = mesh.Vertices[index];
+                    return (new BigInteger(Math.ScaleB(v.X, 1)), new BigInteger(Math.ScaleB(v.Y, 1)));
+                }
+
+                BigInteger total = 0;
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = Doubled(mesh.Indices[i]);
+                    var b = Doubled(mesh.Indices[i + 1]);
+                    var c = Doubled(mesh.Indices[i + 2]);
+                    var area = Cross(a, b, c);
+                    Assert.Equal(sign, area.Sign);
+                    total += BigInteger.Abs(area);
+                    Assert.False(StrictlyInside(a, b, c, notchA, sign));
+                    Assert.False(StrictlyInside(a, b, c, notchB, sign));
+                }
+                Assert.Equal(expectedTotal, total);
+            }
+        }
+    }
+
+    [Fact]
+    public void Load_ChecksNotchMouthsWhenScalingRoundsNarrowWidthsToZero()
+    {
+        // Scaling by the outer extent rounds the 2^-100 notch widths to zero, so the scaled corners collapse
+        // even though the authored corners are distinct.
+        double m = Math.ScaleB(1.0, 1020), h = m, w = Math.ScaleB(1.0, -100);
+        (double X, double Y)[] outline =
+        [
+            (-m, -h), (m, -h), (m, 0), (3 * m / 4, 0), (3 * m / 4, w), (m, w),
+            (m, h), (w, h), (w, h / 2), (0, h / 2), (0, h), (-m, h),
+        ];
+        var obj = new StringBuilder();
+        foreach (var (x, y) in outline)
+            obj.AppendLine(FormattableString.Invariant($"v {x:R} {y:R} 0"));
+        int header = obj.Length;
+
+        // Twice the area is 8mh - mw/2 - wh. Each coordinate is scaled by 2^1100 here, so cross products scale by 2^2200.
+        var expectedTotal = (BigInteger.One << 4243) - (BigInteger.One << 3119) - (BigInteger.One << 3120);
+        // Points inside each notch: (7m/8, w/2) and (w/2, 3h/4).
+        var notchA = (X: Scaled(Math.ScaleB(7.0, 1017)), Y: Scaled(w / 2));
+        var notchB = (X: Scaled(w / 2), Y: Scaled(Math.ScaleB(3.0, 1018)));
+
+        foreach (int sign in new[] { 1, -1 })
+        {
+            for (int start = 0; start < outline.Length; start++)
+            {
+                obj.Length = header;
+                obj.Append('f');
+                for (int i = 0; i < outline.Length; i++)
+                    obj.Append(' ').Append(1 + (start + sign * i + outline.Length) % outline.Length);
+                using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+                var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+                Assert.Equal(30, mesh.Indices.Count);
+
+                (BigInteger X, BigInteger Y) Exact(int index)
+                {
+                    var v = mesh.Vertices[index];
+                    return (Scaled(v.X), Scaled(v.Y));
+                }
+
+                BigInteger total = 0;
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    var a = Exact(mesh.Indices[i]);
+                    var b = Exact(mesh.Indices[i + 1]);
+                    var c = Exact(mesh.Indices[i + 2]);
+                    var area = Cross(a, b, c);
+                    Assert.Equal(sign, area.Sign);
+                    total += BigInteger.Abs(area);
+                    Assert.False(StrictlyInside(a, b, c, notchA, sign));
+                    Assert.False(StrictlyInside(a, b, c, notchB, sign));
+                }
+                Assert.Equal(expectedTotal, total);
+            }
+        }
+    }
+
+    // Exact value of x * 2^1100 for a finite double; the test outlines keep exponents in [-1048, 1023].
+    private static BigInteger Scaled(double x)
+    {
+        if (x == 0) return BigInteger.Zero;
+        int e = Math.ILogB(x);
+        return new BigInteger(Math.ScaleB(x, 52 - e)) << (e + 1048);
+    }
+
+    private static BigInteger Cross((BigInteger X, BigInteger Y) a, (BigInteger X, BigInteger Y) b,
+        (BigInteger X, BigInteger Y) c) =>
+        (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
+
+    // True when p lies strictly inside triangle abc, whose orientation is `sign`.
+    private static bool StrictlyInside((BigInteger X, BigInteger Y) a, (BigInteger X, BigInteger Y) b,
+        (BigInteger X, BigInteger Y) c, (BigInteger X, BigInteger Y) p, int sign) =>
+        sign * Cross(a, b, p) > 0 && sign * Cross(b, c, p) > 0 && sign * Cross(c, a, p) > 0;
 
     [Theory]
     [InlineData(false, false)]
