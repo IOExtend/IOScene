@@ -402,7 +402,13 @@ public class ObjSceneReaderTests
 
     [Theory]
     [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
     public void Load_TriangulatesNotchWhenRescaledCornersCollapse(int startIndex)
     {
         // The outline's coordinates are exact powers of two, so the checks below use exact BigInteger arithmetic.

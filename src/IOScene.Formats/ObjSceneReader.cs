@@ -388,16 +388,35 @@ public static class ObjSceneReader
 
         winding = ProjectFace(face, vertices, points, rescale: true, start: 0, out var collapsed);
         if (winding == 0) return false;
-        if (collapsed is null) return TryClipFace(face, points, winding, 0, indices);
+        if (collapsed is null && TryClipFace(face, points, winding, 0, indices)) return true;
 
-        // The scaled projection merged two corners. Retry from each of them: a start whose offsets stay exact clips the notch.
-        foreach (int start in new[] { collapsed.Value.First, collapsed.Value.Second })
+        // Retry from a bounded set of starts: the two merged corners if the scaled projection collapsed,
+        // then reflex corners, where ear clipping is most likely to begin. Offsets from these starts stay exact.
+        Span<int> starts = stackalloc int[MaxClipRetryStarts];
+        int startCount = 0;
+        if (collapsed is { } pair)
         {
+            starts[startCount++] = pair.First;
+            if (pair.Second != pair.First) starts[startCount++] = pair.Second;
+        }
+        for (int i = 0; i < count && startCount < MaxClipRetryStarts; i++)
+        {
+            int prev = (i + count - 1) % count, next = (i + 1) % count;
+            if (winding * Orient(points[prev], points[i], points[next]) >= 0) continue;
+            if (!starts[..startCount].Contains(i)) starts[startCount++] = i;
+        }
+
+        for (int k = 0; k < startCount; k++)
+        {
+            int start = starts[k];
             winding = ProjectFace(face, vertices, points, rescale: true, start, out var again);
             if (winding != 0 && again is null && TryClipFace(face, points, winding, start, indices)) return true;
         }
         return false;
     }
+
+    // Bounds the clipping retries for one face so that large concave faces stay linear in practice.
+    private const int MaxClipRetryStarts = 8;
 
     // Clips the projected face, walking the ring from `start` so that a retry sees the face as if it were authored from that corner.
     private static bool TryClipFace(ReadOnlySpan<ObjCorner> face, Span<(double X, double Y)> points, int winding,
