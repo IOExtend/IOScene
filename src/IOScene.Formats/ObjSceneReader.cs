@@ -382,6 +382,26 @@ public static class ObjSceneReader
         return null;
     }
 
+    // A box-corner quad cannot have a concave cutout in ANY coordinate projection.
+    // Each projection has at most four rectangle corners: a repeated point, a convex
+    // rectangle, or a crossed rectangle with zero signed area. None needs ear clipping.
+    private static bool IsBoxCornerQuad(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices)
+    {
+        if (face.Length != 4) return false;
+        var a = vertices[face[0].Vertex];
+        var b = vertices[face[1].Vertex];
+        var c = vertices[face[2].Vertex];
+        var d = vertices[face[3].Vertex];
+
+        static bool AtMostTwo(double p, double q, double r, double s)
+        {
+            double other = q != p ? q : r != p ? r : s;
+            return (r == p || r == other) && (s == p || s == other);
+        }
+
+        return AtMostTwo(a.X, b.X, c.X, d.X) && AtMostTwo(a.Y, b.Y, c.Y, d.Y) && AtMostTwo(a.Z, b.Z, c.Z, d.Z);
+    }
+
     private static bool TryAddConcaveFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, List<ObjCorner> indices)
     {
         int count = face.Length;
@@ -394,13 +414,16 @@ public static class ObjSceneReader
             if (count <= MaxExactCorners)
             {
                 // A normal total area does not guarantee that projection kept every edge.
-                // Compare only the two authored coordinates kept by this projection. A difference
-                // solely along the dropped axis is not a loss of precision.
+                // Nonadjacent corners can also merge, so compare every pair of distinct original vertices.
                 for (int i = 0; i < count; i++)
                     for (int j = i + 1; j < count; j++)
-                        if (points[i] == points[j] &&
-                            Drop(vertices[face[i].Vertex], axis) != Drop(vertices[face[j].Vertex], axis))
+                        if (points[i] == points[j] && vertices[face[i].Vertex] != vertices[face[j].Vertex])
+                        {
+                            // Rounding can change the dominant axis. Only skip the retry
+                            // when the fan is safe independently of that choice.
+                            if (IsBoxCornerQuad(face, vertices)) return false;
                             return TryExactFace(face, vertices, indices);
+                        }
             }
             if (TryClipFace(face, points, winding, 0, indices, out bool uncertified, authoredVertices, axis)) return true;
             // A turn that rounding may have flattened or reversed also goes to the exact clipper.
