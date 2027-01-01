@@ -309,27 +309,65 @@ public static class ObjSceneReader
         indices.Add(third);
     }
 
-    private static bool TryAddConcaveFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, List<ObjCorner> indices)
+    // Retry only when the ordinary area calculation loses its scale. Positive powers of two
+    // preserve winding and straight edges. Scale before subtraction: even an edge may overflow.
+    private static int ProjectFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices,
+        Span<(double X, double Y)> points, bool rescale)
     {
+        int sx = 0, sy = 0, sz = 0;
+        if (rescale)
+        {
+            double x = 0, y = 0, z = 0;
+            foreach (var corner in face)
+            {
+                var p = vertices[corner.Vertex];
+                x = Math.Max(x, Math.Abs(p.X));
+                y = Math.Max(y, Math.Abs(p.Y));
+                z = Math.Max(z, Math.Abs(p.Z));
+            }
+            sx = x == 0 ? 0 : -Math.ILogB(x);
+            sy = y == 0 ? 0 : -Math.ILogB(y);
+            sz = z == 0 ? 0 : -Math.ILogB(z);
+        }
+
+        Vector3d Position(ObjCorner corner)
+        {
+            var p = vertices[corner.Vertex];
+            return rescale ? new(Math.ScaleB(p.X, sx), Math.ScaleB(p.Y, sy), Math.ScaleB(p.Z, sz)) : p;
+        }
+
         int count = face.Length;
         // Sum the signed area vectors locally, then drop the dominant normal axis.
         // The original 3D positions and the face's authored order are used for output.
-        var origin = vertices[face[0].Vertex];
+        var origin = Position(face[0]);
         var normal = Vector3d.Zero;
         for (int i = 1; i < count - 1; i++)
-            normal += Vector3d.Cross(vertices[face[i].Vertex] - origin, vertices[face[i + 1].Vertex] - origin);
+            normal += Vector3d.Cross(Position(face[i]) - origin, Position(face[i + 1]) - origin);
 
         double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
         double dominant = Math.Max(nx, Math.Max(ny, nz));
-        if (dominant == 0 || !double.IsFinite(dominant)) return false;
+        if (!double.IsNormal(dominant)) return 0;
         int axis = nx == dominant ? 0 : ny == dominant ? 1 : 2;
-        double winding = Math.Sign(axis == 0 ? normal.X : axis == 1 ? normal.Y : normal.Z);
+        int winding = Math.Sign(axis == 0 ? normal.X : axis == 1 ? normal.Y : normal.Z);
 
-        Span<(double X, double Y)> points = stackalloc (double, double)[count];
         for (int i = 0; i < count; i++)
         {
-            var v = vertices[face[i].Vertex] - origin;
+            var v = Position(face[i]) - origin;
             points[i] = axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
+        }
+
+        return winding;
+    }
+
+    private static bool TryAddConcaveFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, List<ObjCorner> indices)
+    {
+        int count = face.Length;
+        Span<(double X, double Y)> points = stackalloc (double, double)[count];
+        int winding = ProjectFace(face, vertices, points, rescale: false);
+        if (winding == 0)
+        {
+            winding = ProjectFace(face, vertices, points, rescale: true);
+            if (winding == 0) return false;
         }
 
         bool concave = false;
