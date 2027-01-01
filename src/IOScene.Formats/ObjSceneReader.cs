@@ -260,10 +260,10 @@ public static class ObjSceneReader
             var current = ParseCorner(token, vertices.Count, normalCount, uvCount);
             if (current == first)
             {
-                // Skip a closing corner only when its predecessor is in range; otherwise keep the
-                // triangle so that predecessor is still checked against the vertex count.
+                // Skip a closing corner only when the first corner and its predecessor are both in range;
+                // otherwise keep the triangle so the out-of-range corner is still checked against the vertex count.
                 var rest = parts;
-                if (rest.Next().IsEmpty && previous.Vertex < vertices.Count) break;
+                if (rest.Next().IsEmpty && first.Vertex < vertices.Count && previous.Vertex < vertices.Count) break;
             }
             AddTriangle(first, previous, current, indices);
             previous = current;

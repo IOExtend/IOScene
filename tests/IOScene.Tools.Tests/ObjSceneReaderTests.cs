@@ -749,6 +749,20 @@ public class ObjSceneReaderTests
     }
 
     [Fact]
+    public void Load_RejectsOutOfRangeFirstCornerBehindARepeatedClosingCorner()
+    {
+        // 258 corners: the first corner (99) is out of range and repeats as the closing corner.
+        // The predecessor (2) is valid, so only the first corner can make the check fail.
+        var face = new StringBuilder("f 99");
+        for (int i = 0; i < 255; i++) face.Append(" -4");
+        face.Append(" 2 99\n");
+        string obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\n" + face;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+
+        Assert.Throws<InvalidDataException>(() => ObjSceneReader.Load(input));
+    }
+
+    [Fact]
     public void Load_RejectsAnUnfinishedPrimitiveContinuation()
     {
         const string obj = "v 0 0 0\nv 1 0 0\nl 1 2 \\";
