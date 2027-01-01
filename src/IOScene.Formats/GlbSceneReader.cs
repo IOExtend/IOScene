@@ -206,15 +206,15 @@ public static class GlbSceneReader
                     if (UnitFactor(pbr, "roughnessFactor") is double roughness) mat.Roughness = roughness;
                     if (UnitFactor(pbr, "metallicFactor") is double metalness) mat.Metalness = metalness;
                 }
-                // A constant untextured mask can be represented exactly by one opacity.
-                // Keep the existing blend approximation for textured materials.
-                if (!hasBaseColorTexture && matEl.TryGetProperty("alphaMode", out var alphaMode) &&
-                    alphaMode.ValueKind == JsonValueKind.String && alphaMode.ValueEquals("MASK"))
+                // A texture can only lower the factor. If even an opaque texel fails the
+                // cutoff, discard every texel. At cutoff zero even transparent texels pass.
+                if (MaskCutoff(matEl) is double cutoff)
                 {
-                    double cutoff = matEl.TryGetProperty("alphaCutoff", out var token) &&
-                        token.ValueKind == JsonValueKind.Number && token.TryGetDouble(out double value) && double.IsFinite(value)
-                        ? value : 0.5;
-                    mat.Color = mat.Color with { A = Math.Clamp(alphaFactor, 0, 1) >= cutoff ? byte.MaxValue : (byte)0 };
+                    if (Math.Clamp(alphaFactor, 0, 1) < cutoff)
+                        mat.Color = mat.Color with { A = 0 };
+                    else if (!hasBaseColorTexture || cutoff == 0)
+                        mat.Color = mat.Color with { A = byte.MaxValue };
+                    // Otherwise retain the blend approximation for a spatially varying mask.
                 }
                 materials.Add(mat);
                 doc.Materials.Add(mat);
@@ -1012,7 +1012,27 @@ public static class GlbSceneReader
 
     private static bool IsOpaque(JsonElement material) =>
         !material.TryGetProperty("alphaMode", out var alpha) ||
-        (alpha.ValueKind == JsonValueKind.String && alpha.ValueEquals("OPAQUE"));
+        (alpha.ValueKind == JsonValueKind.String && alpha.ValueEquals("OPAQUE")) ||
+        MaskCutoff(material) == 0;
+
+    private static double? MaskCutoff(JsonElement material)
+    {
+        try
+        {
+            if (!material.TryGetProperty("alphaMode", out var mode) ||
+                mode.ValueKind != JsonValueKind.String || !mode.ValueEquals("MASK"))
+                return null;
+            return material.TryGetProperty("alphaCutoff", out var token) &&
+                token.ValueKind == JsonValueKind.Number && token.TryGetDouble(out double value) && double.IsFinite(value)
+                ? value : 0.5;
+        }
+        catch (InvalidOperationException)
+        {
+            // Unreadable optional JSON strings must not prevent geometry import.
+            // The texture binder separately checks alphaMode before binding a PNG.
+            return null;
+        }
+    }
 
     private static bool UsesRepeat(JsonElement sampler) =>
         sampler.ValueKind == JsonValueKind.Object &&
