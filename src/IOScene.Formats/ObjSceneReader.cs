@@ -309,26 +309,33 @@ public static class ObjSceneReader
         indices.Add(third);
     }
 
+    // Exponents that bring the largest magnitude of each axis into [1, 2).
+    private static void ScaleExponents(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices,
+        out int sx, out int sy, out int sz)
+    {
+        double x = 0, y = 0, z = 0;
+        foreach (var corner in face)
+        {
+            var p = vertices[corner.Vertex];
+            x = Math.Max(x, Math.Abs(p.X));
+            y = Math.Max(y, Math.Abs(p.Y));
+            z = Math.Max(z, Math.Abs(p.Z));
+        }
+        sx = x == 0 ? 0 : -Math.ILogB(x);
+        sy = y == 0 ? 0 : -Math.ILogB(y);
+        sz = z == 0 ? 0 : -Math.ILogB(z);
+    }
+
     // Retry only when the ordinary area calculation loses its scale. Positive powers of two
     // preserve winding and straight edges. Scale before subtraction: even an edge may overflow.
+    // The projection origin is the corner at `start`; the area sum and the output follow the face's authored order.
+    // `collapsed` names two corners that project to the same point, or is null when none do.
     private static int ProjectFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices,
-        Span<(double X, double Y)> points, bool rescale)
+        Span<(double X, double Y)> points, bool rescale, int start, out (int First, int Second)? collapsed)
     {
+        collapsed = null;
         int sx = 0, sy = 0, sz = 0;
-        if (rescale)
-        {
-            double x = 0, y = 0, z = 0;
-            foreach (var corner in face)
-            {
-                var p = vertices[corner.Vertex];
-                x = Math.Max(x, Math.Abs(p.X));
-                y = Math.Max(y, Math.Abs(p.Y));
-                z = Math.Max(z, Math.Abs(p.Z));
-            }
-            sx = x == 0 ? 0 : -Math.ILogB(x);
-            sy = y == 0 ? 0 : -Math.ILogB(y);
-            sz = z == 0 ? 0 : -Math.ILogB(z);
-        }
+        if (rescale) ScaleExponents(face, vertices, out sx, out sy, out sz);
 
         Vector3d Position(ObjCorner corner)
         {
@@ -339,10 +346,11 @@ public static class ObjSceneReader
         int count = face.Length;
         // Sum the signed area vectors locally, then drop the dominant normal axis.
         // The original 3D positions and the face's authored order are used for output.
-        var origin = Position(face[0]);
+        var origin = Position(face[start]);
         var normal = Vector3d.Zero;
         for (int i = 1; i < count - 1; i++)
-            normal += Vector3d.Cross(Position(face[i]) - origin, Position(face[i + 1]) - origin);
+            normal += Vector3d.Cross(Position(face[(start + i) % count]) - origin,
+                Position(face[(start + i + 1) % count]) - origin);
 
         double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
         double dominant = Math.Max(nx, Math.Max(ny, nz));
@@ -356,20 +364,46 @@ public static class ObjSceneReader
             points[i] = axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
         }
 
+        // Subtracting the origin can merge two distinct scaled corners; the caller retries from one of them.
+        if (rescale) collapsed = FindCollapsedPair(face, points, Position);
         return winding;
+    }
+
+    // Two corners with different positions that project to the same point lose the face's outline.
+    private static (int First, int Second)? FindCollapsedPair(ReadOnlySpan<ObjCorner> face,
+        ReadOnlySpan<(double X, double Y)> points, Func<ObjCorner, Vector3d> position)
+    {
+        for (int i = 0; i < points.Length; i++)
+            for (int j = i + 1; j < points.Length; j++)
+                if (points[i] == points[j] && position(face[i]) != position(face[j])) return (i, j);
+        return null;
     }
 
     private static bool TryAddConcaveFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, List<ObjCorner> indices)
     {
         int count = face.Length;
         Span<(double X, double Y)> points = stackalloc (double, double)[count];
-        int winding = ProjectFace(face, vertices, points, rescale: false);
-        if (winding == 0)
-        {
-            winding = ProjectFace(face, vertices, points, rescale: true);
-            if (winding == 0) return false;
-        }
+        int winding = ProjectFace(face, vertices, points, rescale: false, start: 0, out _);
+        if (winding != 0) return TryClipFace(face, points, winding, 0, indices);
 
+        winding = ProjectFace(face, vertices, points, rescale: true, start: 0, out var collapsed);
+        if (winding == 0) return false;
+        if (collapsed is null) return TryClipFace(face, points, winding, 0, indices);
+
+        // The scaled projection merged two corners. Retry from each of them: a start whose offsets stay exact clips the notch.
+        foreach (int start in new[] { collapsed.Value.First, collapsed.Value.Second })
+        {
+            winding = ProjectFace(face, vertices, points, rescale: true, start, out var again);
+            if (winding != 0 && again is null && TryClipFace(face, points, winding, start, indices)) return true;
+        }
+        return false;
+    }
+
+    // Clips the projected face, walking the ring from `start` so that a retry sees the face as if it were authored from that corner.
+    private static bool TryClipFace(ReadOnlySpan<ObjCorner> face, Span<(double X, double Y)> points, int winding,
+        int start, List<ObjCorner> indices)
+    {
+        int count = face.Length;
         bool concave = false;
         for (int i = 0; i < count; i++)
             concave |= winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]) < 0;
@@ -379,7 +413,7 @@ public static class ObjSceneReader
         // without leaving partial triangles in the mesh.
         Span<int> ring = stackalloc int[count];
         Span<ObjCorner> triangles = stackalloc ObjCorner[(count - 2) * 3];
-        for (int i = 0; i < count; i++) ring[i] = i;
+        for (int i = 0; i < count; i++) ring[i] = (start + i) % count;
         int written = 0;
         for (int remaining = count; remaining > 3; remaining--)
         {
