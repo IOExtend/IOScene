@@ -65,6 +65,7 @@ same 256 MiB; a document without GPU instances has no such limit.
 Other required extensions are still rejected; skinning and morph deformation are not
 part of this static preview reader. The OBJ reader `ObjSceneReader.Load` groups faces, line segments and points
 by object or group, with separate geometry for each topology. An unnamed object or group declaration starts a new default-named element for subsequent geometry. Vertex, normal, texture-coordinate, face, line, point, object and group records may use OBJ line continuations.
+For polygons, an exact repetition of the first corner at the end is ignored before triangulation. A different UV or normal index keeps the corner distinct.
 Concave faces with a simple planar boundary and up to 256 vertices are triangulated without filling their
 indentations. Convex faces, larger faces and faces the importer cannot subdivide retain fan triangulation.
 The reader ignores inline comments on numeric geometry records before checking for continuations; object and group names retain their literal text. It preserves per-corner normal
