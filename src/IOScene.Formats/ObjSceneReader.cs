@@ -389,10 +389,12 @@ public static class ObjSceneReader
         {
             if (count <= MaxExactCorners)
             {
-                // A normal total area does not guarantee that translation kept every edge.
-                for (int i = 0, j = count - 1; i < count; j = i++)
-                    if (points[i] == points[j] && vertices[face[i].Vertex] != vertices[face[j].Vertex])
-                        return TryExactFace(face, vertices, indices);
+                // A normal total area does not guarantee that projection kept every edge.
+                // Nonadjacent corners can also merge, so compare every pair of distinct original vertices.
+                for (int i = 0; i < count; i++)
+                    for (int j = i + 1; j < count; j++)
+                        if (points[i] == points[j] && vertices[face[i].Vertex] != vertices[face[j].Vertex])
+                            return TryExactFace(face, vertices, indices);
             }
             if (TryClipFace(face, points, winding, 0, indices, out bool concave)) return true;
             return concave && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
