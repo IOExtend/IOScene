@@ -484,8 +484,7 @@ public static class ObjSceneReader
         return double.IsFinite(determinant) && winding * determinant > error;
     }
 
-    // True only when the authored coordinates prove corner i lies on the line through its neighbours:
-    // neither the differences nor the products may have lost a bit.
+    // True only when the authored coordinates prove corner i lies on the line through its neighbours.
     private static bool IsStraightTurn(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, int i, int axis)
     {
         var a = Drop(vertices[face[(i + face.Length - 1) % face.Length].Vertex], axis);
@@ -493,18 +492,26 @@ public static class ObjSceneReader
         var c = Drop(vertices[face[(i + 1) % face.Length].Vertex], axis);
         // An axis-parallel run needs no arithmetic.
         if (a.X == b.X && b.X == c.X || a.Y == b.Y && b.Y == c.Y) return true;
-        return TrySubtract(b.X, a.X, out double abX) && TrySubtract(b.Y, a.Y, out double abY)
-            && TrySubtract(c.X, a.X, out double acX) && TrySubtract(c.Y, a.Y, out double acY)
-            && AreEqualProducts(abX, acY, abY, acX);
+        var abX = ExactDifference(b.X, a.X);
+        var abY = ExactDifference(b.Y, a.Y);
+        var acX = ExactDifference(c.X, a.X);
+        var acY = ExactDifference(c.Y, a.Y);
+        // A diagonal with slope ±1 can compare both terms of each difference without multiplying them.
+        // Do not compare only the rounded parts: a narrow notch can have the same rounded differences.
+        if (!double.IsFinite(abX.Error) || !double.IsFinite(acX.Error)) return false;
+        if (abX == abY && acX == acY || abX == (-abY.Value, -abY.Error) && acX == (-acY.Value, -acY.Error)) return true;
+
+        return abX.Error == 0 && abY.Error == 0 && acX.Error == 0 && acY.Error == 0
+            && AreEqualProducts(abX.Value, acY.Value, abY.Value, acX.Value);
     }
 
-    // False when the difference was rounded or overflowed (Knuth's error-free transformation).
-    private static bool TrySubtract(double a, double b, out double difference)
+    // Knuth's error-free transformation: the two terms sum to a - b unless an intermediate overflows.
+    private static (double Value, double Error) ExactDifference(double a, double b)
     {
-        difference = a - b;
+        double difference = a - b;
         double subtracted = a - difference;
         double kept = difference + subtracted;
-        return (a - kept) + (subtracted - b) == 0;
+        return (difference, (a - kept) + (subtracted - b));
     }
 
     // Exact a * b == c * d, or false when a product is too large or small to verify.

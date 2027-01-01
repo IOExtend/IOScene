@@ -610,8 +610,11 @@ public class ObjSceneReaderTests
     // Split straight edges, with a control that has the same corner count and no straight turn.
     [InlineData("0 1|0 0|1 0|2 0|2 1", "0 1|0 0|1 -0.25|2 0|2 1")]
     [InlineData("0 2|0 0|1 1|2 2|2 3", "0 2|0 0|1 0.5|2 2|2 3")]
+    [InlineData("0.125 0|1.1 0|1.1 1.1|0.2 0.2|0.1 0.1", "0.125 0|1.1 0|1.1 1.1|0.2 0.3|0.1 0.1")]
     // A face with no area, whose rounded projections are both empty.
     [InlineData("0 0|1 1|2 2|3 3", "0 0|1 0|1 1|0 1")]
+    [InlineData("0.1 0.1|0.2 0.2|1.1 1.1|2.1 2.1", "0 0|1 0|1 1|0 1")]
+    [InlineData("0.1 -0.1|0.2 -0.2|1.1 -1.1|2.1 -2.1", "0 0|1 0|1 1|0 1")]
     public void Load_DoesNotRunExactArithmeticForProvablyStraightTurns(string face, string control)
     {
         static long Allocated(string face)
@@ -619,6 +622,7 @@ public class ObjSceneReaderTests
             var corners = face.Split('|');
             var obj = new StringBuilder();
             foreach (var corner in corners) obj.Append("v ").Append(corner).Append(" 0\n");
+            int header = obj.Length;
             var record = "f " + string.Join(' ', Enumerable.Range(1, corners.Length)) + "\n";
             for (int i = 0; i < 1000; i++) obj.Append(record);
             var bytes = Encoding.UTF8.GetBytes(obj.ToString());
@@ -628,6 +632,12 @@ public class ObjSceneReaderTests
             var mesh = Assert.Single(ObjSceneReader.Load(new MemoryStream(bytes)).Geometries);
             long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
             Assert.Equal(3000 * (corners.Length - 2), mesh.Indices.Count);
+            obj.Length = header;
+            for (int i = 2; i < corners.Length; i++) obj.Append("f 1 ").Append(i).Append(' ').Append(i + 1).Append('\n');
+            using var fan = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
+            var expected = Assert.Single(ObjSceneReader.Load(fan).Geometries);
+            Assert.Equal(expected.Vertices, mesh.Vertices);
+            Assert.Equal(Enumerable.Range(0, 1000).SelectMany(_ => expected.Indices), mesh.Indices);
             return allocated;
         }
 
