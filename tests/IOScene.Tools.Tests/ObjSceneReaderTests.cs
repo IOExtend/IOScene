@@ -359,9 +359,11 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Load_TriangulatesConcaveFaceWithoutFillingTheNotch(bool reverse)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void Load_TriangulatesConcaveFaceWithoutFillingTheNotch(bool reverse, bool closed)
     {
         // The 4 x 4 outline has a 2 x 3 notch. The plane is tilted and offset.
         const string vertices = """
@@ -375,6 +377,7 @@ public class ObjSceneReaderTests
             v 14 20 38
             """;
         string face = reverse ? "f -1 -2 -3 -4 -5 -6 -7 -8" : "f 1 2 3 4 5 6 7 8";
+        if (closed) face += reverse ? " 8" : " -8";
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(vertices + "\n" + face));
 
         var scene = ObjSceneReader.Load(stream);
@@ -395,6 +398,32 @@ public class ObjSceneReaderTests
             area += Math.Abs(signedArea);
         }
         Assert.Equal(10, area, 12);
+    }
+
+    [Theory]
+    [InlineData("-3/-4/-2", 3)]
+    [InlineData("1/4/1", 6)]
+    [InlineData("1/1/2", 6)]
+    public void Load_OnlyDropsAnExactClosingCorner(string last, int indices)
+    {
+        string obj = $"""
+            v 0 0 0
+            v 1 0 0
+            v 0 1 0
+            vt 0 0
+            vt 1 0
+            vt 0 1
+            vt 1 1
+            vn 0 0 1
+            vn 0 0 -1
+            f 1/1/1 2/2/1 3/3/1 {last}
+            """;
+        using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj));
+        var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
+        Assert.Equal(indices, mesh.Indices.Count);
+        Assert.Equal(indices == 3 ? 3 : 4, mesh.Vertices.Count);
+        Assert.NotNull(mesh.UVs);
+        Assert.NotNull(mesh.Normals);
     }
 
     [Fact]
@@ -653,9 +682,11 @@ public class ObjSceneReaderTests
     }
 
     [Theory]
-    [InlineData(256, true)]
-    [InlineData(257, false)]
-    public void Load_ConcaveFaceKeepsWindingUpToTheEarClippingLimit(int count, bool clipped)
+    [InlineData(256, true, false)]
+    [InlineData(256, true, true)]
+    [InlineData(257, false, false)]
+    [InlineData(257, false, true)]
+    public void Load_ConcaveFaceKeepsWindingUpToTheEarClippingLimit(int count, bool clipped, bool closed)
     {
         // The raised corner makes a notch, so a fan over the boundary reverses a triangle.
         var vertices = Enumerable.Range(0, count)
@@ -667,6 +698,7 @@ public class ObjSceneReaderTests
         obj.Append('f');
         for (int i = 1; i <= count; i++)
             obj.Append(FormattableString.Invariant($" {i}"));
+        if (closed) obj.Append(" 1");
         obj.AppendLine();
         using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
 
