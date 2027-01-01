@@ -615,13 +615,18 @@ public class ObjSceneReaderTests
     [InlineData("0 0|1 1|2 2|3 3", "0 0|1 0|1 1|0 1")]
     [InlineData("0.1 0.1|0.2 0.2|1.1 1.1|2.1 2.1", "0 0|1 0|1 1|0 1")]
     [InlineData("0.1 -0.1|0.2 -0.2|1.1 -1.1|2.1 -2.1", "0 0|1 0|1 1|0 1")]
+    // A short edge parallel to the dropped axis becomes a point by projection, not by rounding.
+    [InlineData("0 0 0|0 0 0.1|1 0 0|0 1 0", "0 0|1 0|1 1|0 1")]
+    [InlineData("0 0 0|0.1 0 0|0 1 0|0 0 1", "0 0|1 0|1 1|0 1")]
+    [InlineData("0 0 0|0 0.1 0|0 0 1|1 0 0", "0 0|1 0|1 1|0 1")]
     public void Load_DoesNotRunExactArithmeticForProvablyStraightTurns(string face, string control)
     {
         static long Allocated(string face)
         {
             var corners = face.Split('|');
             var obj = new StringBuilder();
-            foreach (var corner in corners) obj.Append("v ").Append(corner).Append(" 0\n");
+            foreach (var corner in corners)
+                obj.Append("v ").Append(corner).Append(corner.Count(c => c == ' ') == 1 ? " 0\n" : "\n");
             int header = obj.Length;
             var record = "f " + string.Join(' ', Enumerable.Range(1, corners.Length)) + "\n";
             for (int i = 0; i < 1000; i++) obj.Append(record);
