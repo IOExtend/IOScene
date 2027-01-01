@@ -330,10 +330,11 @@ public static class ObjSceneReader
     // Retry only when the ordinary area calculation loses its scale. Positive powers of two
     // preserve winding and straight edges. Scale before subtraction: even an edge may overflow.
     // The projection origin is the corner at `start`; the area sum and the output follow the face's authored order.
-    // `collapsed` names two corners that project to the same point, or is null when none do.
+    // `axis` is the dropped axis; `collapsed` names two corners that project to the same point, or is null when none do.
     private static int ProjectFace(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices,
-        Span<(double X, double Y)> points, bool rescale, int start, out (int First, int Second)? collapsed)
+        Span<(double X, double Y)> points, bool rescale, int start, out int axis, out (int First, int Second)? collapsed)
     {
+        axis = 0;
         collapsed = null;
         int sx = 0, sy = 0, sz = 0;
         if (rescale) ScaleExponents(face, vertices, out sx, out sy, out sz);
@@ -356,7 +357,7 @@ public static class ObjSceneReader
         double nx = Math.Abs(normal.X), ny = Math.Abs(normal.Y), nz = Math.Abs(normal.Z);
         double dominant = Math.Max(nx, Math.Max(ny, nz));
         if (!double.IsNormal(dominant)) return 0;
-        int axis = nx == dominant ? 0 : ny == dominant ? 1 : 2;
+        axis = nx == dominant ? 0 : ny == dominant ? 1 : 2;
         int winding = Math.Sign(axis == 0 ? normal.X : axis == 1 ? normal.Y : normal.Z);
 
         for (int i = 0; i < count; i++)
@@ -385,7 +386,7 @@ public static class ObjSceneReader
     {
         int count = face.Length;
         Span<(double X, double Y)> points = stackalloc (double, double)[count];
-        int winding = ProjectFace(face, vertices, points, rescale: false, start: 0, out _);
+        int winding = ProjectFace(face, vertices, points, rescale: false, start: 0, out int axis, out _);
         if (winding != 0)
         {
             if (count <= MaxExactCorners)
@@ -398,13 +399,14 @@ public static class ObjSceneReader
                             return TryExactFace(face, vertices, indices);
             }
             if (TryClipFace(face, points, winding, 0, indices, out _)) return true;
-            // A zero turn may be a reflex corner that rounding flattened, so it also goes to the exact clipper.
-            return HasUncertainTurn(points, winding) && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
+            // A turn that rounding may have flattened or reversed also goes to the exact clipper.
+            return count <= MaxExactCorners && HasUncertainTurn(face, vertices, points, axis, winding)
+                && TryExactFace(face, vertices, indices);
         }
 
-        winding = ProjectFace(face, vertices, points, rescale: true, start: 0, out var collapsed);
+        winding = ProjectFace(face, vertices, points, rescale: true, start: 0, out axis, out var collapsed);
         if (winding == 0) return false;
-        bool uncertain = HasUncertainTurn(points, winding);
+        bool uncertain = HasUncertainTurn(face, vertices, points, axis, winding);
         if (collapsed is null && TryClipFace(face, points, winding, 0, indices, out _)) return true;
 
         // Retry from a bounded set of starts: the two merged corners if the scaled projection collapsed,
@@ -426,19 +428,64 @@ public static class ObjSceneReader
         for (int k = 0; k < startCount; k++)
         {
             int start = starts[k];
-            winding = ProjectFace(face, vertices, points, rescale: true, start, out var again);
+            winding = ProjectFace(face, vertices, points, rescale: true, start, out _, out var again);
             if (winding != 0 && again is null && TryClipFace(face, points, winding, start, indices, out _)) return true;
         }
         return (collapsed is not null || uncertain) && count <= MaxExactCorners && TryExactFace(face, vertices, indices);
     }
 
     // A turn that is not clearly convex may be a reflex corner that rounding flattened to zero or below.
-    private static bool HasUncertainTurn(ReadOnlySpan<(double X, double Y)> points, int winding)
+    // A zero that the authored coordinates prove straight, such as on a split edge, flattened nothing.
+    private static bool HasUncertainTurn(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices,
+        ReadOnlySpan<(double X, double Y)> points, int axis, int winding)
     {
         int count = points.Length;
         for (int i = 0; i < count; i++)
-            if (winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]) <= 0) return true;
+        {
+            double turn = winding * Orient(points[(i + count - 1) % count], points[i], points[(i + 1) % count]);
+            if (turn > 0) continue;
+            if (turn < 0 || !IsStraightTurn(face, vertices, i, axis)) return true;
+        }
         return false;
+    }
+
+    // The same projection as ProjectFace, applied to an authored position.
+    private static (double X, double Y) Drop(Vector3d v, int axis) =>
+        axis == 0 ? (v.Y, v.Z) : axis == 1 ? (v.Z, v.X) : (v.X, v.Y);
+
+    // True only when the authored coordinates prove corner i lies on the line through its neighbours:
+    // neither the differences nor the products may have lost a bit.
+    private static bool IsStraightTurn(ReadOnlySpan<ObjCorner> face, List<Vector3d> vertices, int i, int axis)
+    {
+        var a = Drop(vertices[face[(i + face.Length - 1) % face.Length].Vertex], axis);
+        var b = Drop(vertices[face[i].Vertex], axis);
+        var c = Drop(vertices[face[(i + 1) % face.Length].Vertex], axis);
+        // An axis-parallel run needs no arithmetic.
+        if (a.X == b.X && b.X == c.X || a.Y == b.Y && b.Y == c.Y) return true;
+        return TrySubtract(b.X, a.X, out double abX) && TrySubtract(b.Y, a.Y, out double abY)
+            && TrySubtract(c.X, a.X, out double acX) && TrySubtract(c.Y, a.Y, out double acY)
+            && AreEqualProducts(abX, acY, abY, acX);
+    }
+
+    // False when the difference was rounded or overflowed (Knuth's error-free transformation).
+    private static bool TrySubtract(double a, double b, out double difference)
+    {
+        difference = a - b;
+        double subtracted = a - difference;
+        double kept = difference + subtracted;
+        return (a - kept) + (subtracted - b) == 0;
+    }
+
+    // Exact a * b == c * d, or false when a product is too large or small to verify.
+    private static bool AreEqualProducts(double a, double b, double c, double d)
+    {
+        double left = a * b, right = c * d;
+        // Inside this range the rounding error of a product is itself a double.
+        return IsVerifiable(a, b, left) && IsVerifiable(c, d, right) && left == right
+            && Math.FusedMultiplyAdd(a, b, -left) == Math.FusedMultiplyAdd(c, d, -right);
+
+        static bool IsVerifiable(double a, double b, double product) =>
+            a == 0 || b == 0 || Math.Abs(product) is > 1e-280 and < 1e280;
     }
 
     // Bound allocations from arbitrary-precision predicates during repeated ear tests.

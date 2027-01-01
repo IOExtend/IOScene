@@ -523,18 +523,25 @@ public class ObjSceneReaderTests
     {
         // Subtracting the first corner maps the notch tip onto the line between its neighbours, so the rounded turn is zero.
         // No two corners coincide, so only the uncertain turn can route this face to the exact clipper.
-        // Every integer here is exact in binary64, so the checks use exact BigInteger arithmetic.
         double m = Math.ScaleB(1.0, exponent);
-        (double X, double Y)[] outline =
-        [
-            (-m, -m), (m, -m), (m, m), (m / 2, m / 2), (0, -1), (-m / 2, -m / 2),
-        ];
+        AssertClipsNotch([(-m, -m), (m, -m), (m, m), (m / 2, m / 2), (0, -1), (-m / 2, -m / 2)]);
+    }
+
+    [Fact]
+    public void Load_TriangulatesNotchWhoseTurnDiffersOnlyInTheLastBits()
+    {
+        // The differences are exact, but both products of the reflex turn round to the same double.
+        double n = Math.ScaleB(1.0, 27);
+        AssertClipsNotch([(0, 0), (n, n - 1), (2 * n + 1, 2 * n - 1), (2 * n + 1, 0)]);
+    }
+
+    // Loads the outline from every start in both windings and compares the triangles with it exactly.
+    // Every coordinate must be an integer, which binary64 and BigInteger then both hold exactly.
+    private static void AssertClipsNotch((double X, double Y)[] outline)
+    {
         var obj = new StringBuilder();
         foreach (var (x, y) in outline) obj.AppendLine(FormattableString.Invariant($"v {x:R} {y:R} 0"));
         int header = obj.Length;
-
-        static BigInteger Cross((BigInteger X, BigInteger Y) a, (BigInteger X, BigInteger Y) b, (BigInteger X, BigInteger Y) c) =>
-            (b.X - a.X) * (c.Y - a.Y) - (b.Y - a.Y) * (c.X - a.X);
 
         var ring = outline.Select(p => (X: new BigInteger(p.X), Y: new BigInteger(p.Y))).ToArray();
         BigInteger shoelace = 0;
@@ -556,8 +563,8 @@ public class ObjSceneReaderTests
                 using var input = new MemoryStream(Encoding.UTF8.GetBytes(obj.ToString()));
                 var mesh = Assert.Single(ObjSceneReader.Load(input).Geometries);
 
-                // Four triangles cover the hexagon; a reversed fan triangle would appear as a sign flip below.
-                Assert.Equal(12, mesh.Indices.Count);
+                // A reversed fan triangle would appear as a sign flip below.
+                Assert.Equal(3 * (outline.Length - 2), mesh.Indices.Count);
                 BigInteger total = 0;
                 for (int i = 0; i < mesh.Indices.Count; i += 3)
                 {
@@ -574,6 +581,33 @@ public class ObjSceneReaderTests
                 Assert.Equal(BigInteger.Abs(shoelace), total);
             }
         }
+    }
+
+    [Theory]
+    // Split straight edges, with a control that has the same corner count and no straight turn.
+    [InlineData("0 1|0 0|1 0|2 0|2 1", "0 1|0 0|1 -0.25|2 0|2 1")]
+    [InlineData("0 2|0 0|1 1|2 2|2 3", "0 2|0 0|1 0.5|2 2|2 3")]
+    public void Load_DoesNotRunExactArithmeticForProvablyStraightTurns(string face, string control)
+    {
+        static long Allocated(string face)
+        {
+            var corners = face.Split('|');
+            var obj = new StringBuilder();
+            foreach (var corner in corners) obj.Append("v ").Append(corner).Append(" 0\n");
+            var record = "f " + string.Join(' ', Enumerable.Range(1, corners.Length)) + "\n";
+            for (int i = 0; i < 1000; i++) obj.Append(record);
+            var bytes = Encoding.UTF8.GetBytes(obj.ToString());
+            ObjSceneReader.Load(new MemoryStream(bytes));
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            var mesh = Assert.Single(ObjSceneReader.Load(new MemoryStream(bytes)).Geometries);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(3000 * (corners.Length - 2), mesh.Indices.Count);
+            return allocated;
+        }
+
+        // The exact clipper's arbitrary-precision numbers would multiply the allocations of the plain fan.
+        Assert.InRange(Allocated(face), 0, Allocated(control) * 3 / 2);
     }
 
     [Fact]
