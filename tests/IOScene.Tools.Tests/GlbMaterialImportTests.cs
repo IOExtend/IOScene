@@ -61,6 +61,29 @@ public class GlbMaterialImportTests
         Assert.Equal(expectedAlpha == 0 ? "BLEND" : null, ReadMaterial(output.ToArray())["alphaMode"]?.GetValue<string>());
     }
 
+    // Cutoff literals keep their exact text, so underflow (1e-324) and overflow (1e309) are not rounded to double values.
+    [Theory]
+    [InlineData(0.0, "0", 255)]
+    [InlineData(0.0, "1e-324", 0)]
+    [InlineData(0.0, "5e-324", 0)]
+    [InlineData(0.75, "1e308", 0)]
+    [InlineData(0.75, "1e309", 0)]
+    public void Load_KeepsRawMaskCutoffLiteralsDistinctAtUnderflowAndOverflow(double factor, string cutoff, int expectedAlpha)
+    {
+        using var input = RewriteGlb(CreateSource(), root =>
+        {
+            var material = root["materials"]![0]!.AsObject();
+            material["pbrMetallicRoughness"]!["baseColorFactor"] = new JsonArray(1, 0, 0, factor);
+            material["alphaMode"] = "MASK";
+            material["alphaCutoff"] = JsonNode.Parse(cutoff);
+        });
+
+        var scene = GlbSceneReader.Load(input);
+
+        Assert.Empty(scene.Validate());
+        Assert.Equal((byte)expectedAlpha, Assert.Single(scene.Materials).Color.A);
+    }
+
     [Fact]
     public void Load_RoundTripsAnOpaqueMaterialWithATranslucentFactorAsOpaque()
     {

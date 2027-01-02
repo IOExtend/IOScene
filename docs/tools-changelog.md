@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Respect textured GLB masks that always pass at cutoff zero or always fail because the alpha factor is below the cutoff.
 - Preserve concave OBJ outlines when computing the face area would overflow or underflow at the stored scale.
 - Ignore an explicitly repeated closing corner on OBJ polygons so concave faces retain their cutouts.
 - Preserve complete OBJ line texture coordinates on import and export, including seams and relative indices.

@@ -206,15 +206,15 @@ public static class GlbSceneReader
                     if (UnitFactor(pbr, "roughnessFactor") is double roughness) mat.Roughness = roughness;
                     if (UnitFactor(pbr, "metallicFactor") is double metalness) mat.Metalness = metalness;
                 }
-                // A constant untextured mask can be represented exactly by one opacity.
-                // Keep the existing blend approximation for textured materials.
-                if (!hasBaseColorTexture && matEl.TryGetProperty("alphaMode", out var alphaMode) &&
-                    alphaMode.ValueKind == JsonValueKind.String && alphaMode.ValueEquals("MASK"))
+                // A texture can only lower the factor. If even an opaque texel fails the
+                // cutoff, discard every texel. At cutoff zero even transparent texels pass.
+                if (MaskCutoff(matEl) is double cutoff)
                 {
-                    double cutoff = matEl.TryGetProperty("alphaCutoff", out var token) &&
-                        token.ValueKind == JsonValueKind.Number && token.TryGetDouble(out double value) && double.IsFinite(value)
-                        ? value : 0.5;
-                    mat.Color = mat.Color with { A = Math.Clamp(alphaFactor, 0, 1) >= cutoff ? byte.MaxValue : (byte)0 };
+                    if (Math.Clamp(alphaFactor, 0, 1) < cutoff)
+                        mat.Color = mat.Color with { A = 0 };
+                    else if (!hasBaseColorTexture || cutoff == 0)
+                        mat.Color = mat.Color with { A = byte.MaxValue };
+                    // Otherwise retain the blend approximation for a spatially varying mask.
                 }
                 materials.Add(mat);
                 doc.Materials.Add(mat);
@@ -778,6 +778,8 @@ public static class GlbSceneReader
         private readonly Dictionary<SceneTexture, SceneTexture?> opaqueImages = new();
         private readonly HashSet<SceneTexture> addedTextures = new();
         private readonly Dictionary<int, BaseColorTextureInfo?> resolvedMaterials = new();
+        // Opacity per material, decided once; null when the alpha mode cannot be read.
+        private readonly Dictionary<int, bool?> materialOpacity = new();
         // Geometries of a textured material that lack the selected coordinates. Stays null for ordinary files.
         private HashSet<int>? unsampledGeometries;
 
@@ -833,14 +835,24 @@ public static class GlbSceneReader
             }
 
             bool opaque = false;
-            try
+            if (sceneTexture?.MimeType == "image/png")
             {
-                opaque = sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]);
-            }
-            catch (InvalidOperationException)
-            {
-                // The alpha mode cannot be looked up (see ReadEmbeddedTexture), so the image is not bound.
-                sceneTexture = null;
+                // Every primitive of a material gets the same answer, so decide it once per material.
+                if (!materialOpacity.TryGetValue(materialId, out bool? decided))
+                {
+                    try
+                    {
+                        decided = IsOpaque(materials[materialId]);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The alpha mode cannot be looked up (see ReadEmbeddedTexture), so the image is not bound.
+                        decided = null;
+                    }
+                    materialOpacity.Add(materialId, decided);
+                }
+                if (decided is bool known) opaque = known;
+                else sceneTexture = null;
             }
             if (opaque && sceneTexture is not null)
             {
@@ -1012,7 +1024,53 @@ public static class GlbSceneReader
 
     private static bool IsOpaque(JsonElement material) =>
         !material.TryGetProperty("alphaMode", out var alpha) ||
-        (alpha.ValueKind == JsonValueKind.String && alpha.ValueEquals("OPAQUE"));
+        (alpha.ValueKind == JsonValueKind.String && alpha.ValueEquals("OPAQUE")) ||
+        MaskCutoff(material) == 0;
+
+    private static double? MaskCutoff(JsonElement material)
+    {
+        try
+        {
+            if (!material.TryGetProperty("alphaMode", out var mode) ||
+                mode.ValueKind != JsonValueKind.String || !mode.ValueEquals("MASK"))
+                return null;
+            return material.TryGetProperty("alphaCutoff", out var token) ? CutoffValue(token) : 0.5;
+        }
+        catch (InvalidOperationException)
+        {
+            // Unreadable optional JSON strings must not prevent geometry import.
+            // The texture binder separately checks alphaMode before binding a PNG.
+            return null;
+        }
+    }
+
+    private static double CutoffValue(JsonElement token)
+    {
+        if (token.ValueKind != JsonValueKind.Number) return 0.5;
+        if (token.TryGetDouble(out double value) && double.IsFinite(value) && value != 0)
+            return value;
+
+        // The raw literal is only needed for zero and out-of-range values, so ordinary cutoffs do not allocate.
+        string raw = token.GetRawText();
+        bool negative = raw.StartsWith('-');
+        if (token.TryGetDouble(out value) && double.IsFinite(value))
+        {
+            // A non-zero literal can round to zero (1e-324). Only a literal zero keeps the exact zero cutoff;
+            // a positive underflow stays the smallest positive cutoff, so it still discards transparent texels.
+            if (value == 0 && !IsExactZero(raw)) return negative ? -double.Epsilon : double.Epsilon;
+            return value;
+        }
+        // Positive overflow stays above 1 and discards every texel. Negative overflow keeps the default.
+        return negative ? 0.5 : double.PositiveInfinity;
+    }
+
+    private static bool IsExactZero(string raw)
+    {
+        // Only the mantissa decides whether a literal is zero; the exponent cannot make it non-zero.
+        int exponent = raw.IndexOfAny(['e', 'E']);
+        var mantissa = exponent < 0 ? raw.AsSpan() : raw.AsSpan(0, exponent);
+        return mantissa.IndexOfAnyExcept("0.+-") < 0;
+    }
 
     private static bool UsesRepeat(JsonElement sampler) =>
         sampler.ValueKind == JsonValueKind.Object &&

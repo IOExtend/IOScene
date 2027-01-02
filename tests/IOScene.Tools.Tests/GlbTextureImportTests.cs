@@ -201,7 +201,7 @@ public class GlbTextureImportTests
     [InlineData("alphaMode", true)]
     public void Load_KeepsGeometryUntexturedWhenADataUriImageMeetsAnUnreadableAlphaMode(string text, bool isValue)
     {
-        // Without a base colour factor, the alpha mode is first looked up when the image is bound.
+        // An unreadable alpha mode must not prevent import of the surrounding geometry.
         const string marker = "SURROGATE";
         using var input = RewriteGlb(CreateSource("image/png", Convert.FromBase64String(Png)), root =>
         {
@@ -415,6 +415,43 @@ public class GlbTextureImportTests
         Assert.Equal("OPAQUE", ReadAlphaMode(output, 0));
         Assert.Equal("BLEND", ReadAlphaMode(output, 1));
         AssertOpaqueAndBlendedTextures(GlbSceneReader.Load(output), png);
+    }
+
+    [Theory]
+    [InlineData(0.4999, null, 0)]
+    [InlineData(0.75, 0.8, 0)]
+    [InlineData(1, 1.1, 0)]
+    [InlineData(0, 0.0, 255)]
+    [InlineData(0.25, 0.0, 255)]
+    [InlineData(0.5, 0.5, 128)]
+    public void Load_TexturedMaskUsesConstantOutcomeWhenIndependentOfTexels(double factor, double? cutoff, int expected)
+    {
+        byte[] png = Convert.FromBase64String(TransparentPng);
+        using var input = RewriteGlb(CreateSource("image/png", png), root =>
+        {
+            var material = root["materials"]![0]!.AsObject();
+            material["alphaMode"] = "MASK";
+            material["pbrMetallicRoughness"]!["baseColorFactor"]![3] = factor;
+            if (cutoff is double value) material["alphaCutoff"] = value;
+            root["materials"]![1]!["alphaMode"] = "BLEND";
+        });
+
+        var scene = GlbSceneReader.Load(input);
+        Assert.Empty(scene.Validate());
+        var masked = scene.Materials[0];
+        Assert.Equal(expected, masked.Color.A);
+        var texture = Assert.Single(scene.Textures, t => t.Id == masked.TextureId);
+        if (cutoff == 0)
+            Assert.Equal(new byte[] { 0, 255, 0, 0, 255 }, InflatePng(texture.Data));
+        else
+            Assert.Equal(png, texture.Data);
+        Assert.Equal(png, Assert.Single(scene.Textures, t => t.Id == scene.Materials[1].TextureId).Data);
+
+        using var output = new MemoryStream();
+        GlbSceneWriter.Write(scene, output);
+        Assert.Equal(cutoff == 0 ? "OPAQUE" : "BLEND", ReadAlphaMode(output, 0));
+        output.Position = 0;
+        Assert.Equal(expected, GlbSceneReader.Load(output).Materials[0].Color.A);
     }
 
     [Fact]
