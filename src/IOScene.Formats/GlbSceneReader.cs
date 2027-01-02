@@ -1022,9 +1022,7 @@ public static class GlbSceneReader
             if (!material.TryGetProperty("alphaMode", out var mode) ||
                 mode.ValueKind != JsonValueKind.String || !mode.ValueEquals("MASK"))
                 return null;
-            return material.TryGetProperty("alphaCutoff", out var token) &&
-                token.ValueKind == JsonValueKind.Number && token.TryGetDouble(out double value) && double.IsFinite(value)
-                ? value : 0.5;
+            return material.TryGetProperty("alphaCutoff", out var token) ? CutoffValue(token) : 0.5;
         }
         catch (InvalidOperationException)
         {
@@ -1032,6 +1030,30 @@ public static class GlbSceneReader
             // The texture binder separately checks alphaMode before binding a PNG.
             return null;
         }
+    }
+
+    private static double CutoffValue(JsonElement token)
+    {
+        if (token.ValueKind != JsonValueKind.Number) return 0.5;
+        string raw = token.GetRawText();
+        bool negative = raw.StartsWith('-');
+        if (token.TryGetDouble(out double value) && double.IsFinite(value))
+        {
+            // A non-zero literal can round to zero (1e-324). Only a literal zero keeps the exact zero cutoff;
+            // a positive underflow stays the smallest positive cutoff, so it still discards transparent texels.
+            if (value == 0 && !IsExactZero(raw)) return negative ? -double.Epsilon : double.Epsilon;
+            return value;
+        }
+        // Positive overflow stays above 1 and discards every texel. Negative overflow keeps the default.
+        return negative ? 0.5 : double.PositiveInfinity;
+    }
+
+    private static bool IsExactZero(string raw)
+    {
+        // Only the mantissa decides whether a literal is zero; the exponent cannot make it non-zero.
+        int exponent = raw.IndexOfAny(['e', 'E']);
+        var mantissa = exponent < 0 ? raw.AsSpan() : raw.AsSpan(0, exponent);
+        return mantissa.IndexOfAnyExcept("0.+-") < 0;
     }
 
     private static bool UsesRepeat(JsonElement sampler) =>
