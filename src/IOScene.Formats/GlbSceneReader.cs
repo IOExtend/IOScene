@@ -778,6 +778,8 @@ public static class GlbSceneReader
         private readonly Dictionary<SceneTexture, SceneTexture?> opaqueImages = new();
         private readonly HashSet<SceneTexture> addedTextures = new();
         private readonly Dictionary<int, BaseColorTextureInfo?> resolvedMaterials = new();
+        // Opacity per material, decided once; null when the alpha mode cannot be read.
+        private readonly Dictionary<int, bool?> materialOpacity = new();
         // Geometries of a textured material that lack the selected coordinates. Stays null for ordinary files.
         private HashSet<int>? unsampledGeometries;
 
@@ -833,14 +835,24 @@ public static class GlbSceneReader
             }
 
             bool opaque = false;
-            try
+            if (sceneTexture?.MimeType == "image/png")
             {
-                opaque = sceneTexture?.MimeType == "image/png" && IsOpaque(materials[materialId]);
-            }
-            catch (InvalidOperationException)
-            {
-                // The alpha mode cannot be looked up (see ReadEmbeddedTexture), so the image is not bound.
-                sceneTexture = null;
+                // Every primitive of a material gets the same answer, so decide it once per material.
+                if (!materialOpacity.TryGetValue(materialId, out bool? decided))
+                {
+                    try
+                    {
+                        decided = IsOpaque(materials[materialId]);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // The alpha mode cannot be looked up (see ReadEmbeddedTexture), so the image is not bound.
+                        decided = null;
+                    }
+                    materialOpacity.Add(materialId, decided);
+                }
+                if (decided is bool known) opaque = known;
+                else sceneTexture = null;
             }
             if (opaque && sceneTexture is not null)
             {
@@ -1035,9 +1047,13 @@ public static class GlbSceneReader
     private static double CutoffValue(JsonElement token)
     {
         if (token.ValueKind != JsonValueKind.Number) return 0.5;
+        if (token.TryGetDouble(out double value) && double.IsFinite(value) && value != 0)
+            return value;
+
+        // The raw literal is only needed for zero and out-of-range values, so ordinary cutoffs do not allocate.
         string raw = token.GetRawText();
         bool negative = raw.StartsWith('-');
-        if (token.TryGetDouble(out double value) && double.IsFinite(value))
+        if (token.TryGetDouble(out value) && double.IsFinite(value))
         {
             // A non-zero literal can round to zero (1e-324). Only a literal zero keeps the exact zero cutoff;
             // a positive underflow stays the smallest positive cutoff, so it still discards transparent texels.
